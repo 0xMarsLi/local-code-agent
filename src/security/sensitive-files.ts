@@ -1,0 +1,18 @@
+export const SENSITIVE_PATTERNS: string[] = [
+  ".env",
+  ".env.*",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "id_rsa",
+  "id_ed25519",
+  ".aws/**",
+  ".ssh/**",
+  ".npmrc",
+  ".pypirc",
+  "credentials",
+  "credentials.*",
+  "secrets",
+  "secrets.*",
+];

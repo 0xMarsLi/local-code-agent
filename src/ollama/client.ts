@@ -1,0 +1,105 @@
+import { logger } from "../observability/logger.js";
+
+export interface OllamaChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  tool_calls?: OllamaToolCall[];
+  tool_call_id?: string;
+}
+
+export interface OllamaToolCall {
+  id?: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: Record<string, unknown>;
+  };
+}
+
+export interface OllamaTool {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface OllamaChatResponse {
+  model: string;
+  message: OllamaChatMessage;
+  done: boolean;
+  prompt_eval_count?: number;
+  eval_count?: number;
+  load_duration?: number;
+  prompt_eval_duration?: number;
+  eval_duration?: number;
+}
+
+export interface OllamaUsageMetrics {
+  promptTokens?: number;
+  completionTokens?: number;
+  modelLoadDurationMs?: number;
+  evaluationDurationMs?: number;
+}
+
+export class OllamaClient {
+  constructor(private readonly baseUrl: string) {}
+
+  async isAvailable(): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/tags`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async listModels(): Promise<string[]> {
+    const res = await fetch(`${this.baseUrl}/api/tags`);
+    if (!res.ok) throw new Error(`Ollama list failed: ${res.status}`);
+    const data = (await res.json()) as { models: Array<{ name: string }> };
+    return data.models.map((m) => m.name);
+  }
+
+  async chat(params: {
+    model: string;
+    messages: OllamaChatMessage[];
+    tools?: OllamaTool[];
+    options?: Record<string, unknown>;
+  }): Promise<{ message: OllamaChatMessage; metrics: OllamaUsageMetrics }> {
+    const body = {
+      model: params.model,
+      messages: params.messages,
+      tools: params.tools,
+      options: params.options,
+      stream: false,
+    };
+
+    logger.debug(`Ollama chat: model=${params.model} messages=${params.messages.length}`);
+
+    const res = await fetch(`${this.baseUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`Ollama chat failed ${res.status}: ${text}`);
+    }
+
+    const data = (await res.json()) as OllamaChatResponse;
+
+    const metrics: OllamaUsageMetrics = {
+      promptTokens: data.prompt_eval_count,
+      completionTokens: data.eval_count,
+      modelLoadDurationMs: data.load_duration ? Math.round(data.load_duration / 1_000_000) : undefined,
+      evaluationDurationMs: data.eval_duration ? Math.round(data.eval_duration / 1_000_000) : undefined,
+    };
+
+    return { message: data.message, metrics };
+  }
+}

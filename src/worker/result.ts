@@ -1,0 +1,65 @@
+import { type ImplementationResult } from "./session.js";
+
+const MAX_DIFF_CHARS = 40_000;
+const MAX_COMMAND_SUMMARY = 4_000;
+const MAX_SUMMARY = 2_000;
+const MAX_REMAINING_ISSUES = 20;
+
+export function compactResult(result: ImplementationResult): ImplementationResult {
+  const diff = result.diff.slice(0, MAX_DIFF_CHARS);
+  const diffTruncated = result.diff.length > MAX_DIFF_CHARS;
+
+  const commandsRun = result.commandsRun.map((cmd) => ({
+    ...cmd,
+    outputSummary: cmd.outputSummary.slice(0, MAX_COMMAND_SUMMARY),
+    truncated: cmd.truncated || cmd.outputSummary.length > MAX_COMMAND_SUMMARY,
+  }));
+
+  return {
+    ...result,
+    diff,
+    diffTruncated,
+    commandsRun,
+    summary: result.summary.slice(0, MAX_SUMMARY),
+    remainingIssues: result.remainingIssues.slice(0, MAX_REMAINING_ISSUES),
+  };
+}
+
+export function makeRejectedResult(reason: string): ImplementationResult {
+  return {
+    status: "rejected",
+    summary: reason,
+    inspectedFiles: [],
+    changedFiles: [],
+    commandsRun: [],
+    criteria: [],
+    testsPassed: null,
+    diff: "",
+    diffTruncated: false,
+    remainingIssues: [reason],
+    metrics: {
+      iterations: 0,
+      durationMs: 0,
+    },
+  };
+}
+
+export function makeFailedResult(
+  reason: string,
+  partial: Partial<ImplementationResult> = {}
+): ImplementationResult {
+  return {
+    status: "failed",
+    summary: reason,
+    inspectedFiles: [],
+    changedFiles: [],
+    commandsRun: [],
+    criteria: [],
+    testsPassed: null,
+    diff: "",
+    diffTruncated: false,
+    remainingIssues: [reason],
+    metrics: { iterations: 0, durationMs: 0 },
+    ...partial,
+  };
+}
