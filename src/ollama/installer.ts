@@ -38,21 +38,39 @@ export async function createModelAlias(
   }
 }
 
-export async function ensureOllamaRunning(): Promise<boolean> {
+export type OllamaStartResult =
+  | { ok: true }
+  | { ok: false; reason: "not_installed" | "not_running" | "timeout" };
+
+/**
+ * Check if Ollama is installed and running.
+ * Does NOT attempt installation — that requires user confirmation.
+ */
+export async function checkOllamaReady(): Promise<OllamaStartResult> {
   const client = new OllamaClient("http://127.0.0.1:11434");
-  if (await client.isAvailable()) return true;
 
-  // Try launching Ollama app on macOS
+  // Check if service is already up
+  if (await client.isAvailable()) return { ok: true };
+
+  // Check if binary exists
+  const { exitCode } = await execa("ollama", ["--version"], { reject: false, stdio: "pipe" });
+  if (exitCode !== 0) return { ok: false, reason: "not_installed" };
+
+  // Binary exists but service not running — try launching app
   try {
-    await execa("open", ["-a", "Ollama"], { timeout: 5000 });
-    // Wait up to 15 seconds for service
-    for (let i = 0; i < 15; i++) {
+    await execa("open", ["-a", "Ollama"], { timeout: 5000, stdio: "pipe" });
+    for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 1000));
-      if (await client.isAvailable()) return true;
+      if (await client.isAvailable()) return { ok: true };
     }
+    return { ok: false, reason: "timeout" };
   } catch {
-    // App not found or failed
+    return { ok: false, reason: "not_running" };
   }
+}
 
-  return false;
+/** @deprecated Use checkOllamaReady() instead */
+export async function ensureOllamaRunning(): Promise<boolean> {
+  const result = await checkOllamaReady();
+  return result.ok;
 }

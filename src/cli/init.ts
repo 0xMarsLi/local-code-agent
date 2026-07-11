@@ -1,5 +1,6 @@
 import * as p from "@clack/prompts";
 import pc from "picocolors";
+import { execa } from "execa";
 import { detectSystem } from "../detection/system.js";
 import { detectCommands } from "../detection/commands.js";
 import { detectClients } from "../detection/clients.js";
@@ -9,7 +10,7 @@ import { OllamaClient } from "../ollama/client.js";
 import {
   pullModel,
   createModelAlias,
-  ensureOllamaRunning,
+  checkOllamaReady,
 } from "../ollama/installer.js";
 import { loadConfig, saveConfig } from "../config/store.js";
 import { DEFAULT_CONFIG } from "../config/schema.js";
@@ -135,15 +136,33 @@ export async function runInit(opts: InitOptions): Promise<void> {
 
   const spin = p.spinner();
 
-  // 5. Ensure Ollama running
-  spin.start("Checking Ollama service");
-  const ollamaRunning = await ensureOllamaRunning();
-  if (!ollamaRunning) {
-    spin.stop("Ollama not running");
-    p.log.error("Could not start Ollama. Please launch Ollama and retry.");
-    process.exit(1);
+  // 5. Ensure Ollama installed and running
+  spin.start("Checking Ollama");
+  const ollamaStatus = await checkOllamaReady();
+  spin.stop("");
+
+  if (!ollamaStatus.ok) {
+    if (ollamaStatus.reason === "not_installed") {
+      await guideOllamaInstall(opts.yes);
+    } else if (ollamaStatus.reason === "timeout") {
+      p.log.warn("Ollama was launched but did not become ready in time.");
+      p.log.info("Open Ollama and wait for it to start, then re-run: local-code-agent init");
+      process.exit(1);
+    } else {
+      p.log.error("Could not start Ollama. Launch the Ollama app and retry.");
+      process.exit(1);
+    }
+    // After guideOllamaInstall the user may have just installed it — re-check
+    spin.start("Verifying Ollama service");
+    const recheck = await checkOllamaReady();
+    spin.stop(recheck.ok ? "Ollama service available" : "Ollama not ready");
+    if (!recheck.ok) {
+      p.log.info("Re-run `local-code-agent init` after Ollama is running.");
+      process.exit(1);
+    }
+  } else {
+    p.log.success("Ollama service available");
   }
-  spin.stop("Ollama service available");
 
   const ollamaClient = new OllamaClient("http://127.0.0.1:11434");
 
@@ -214,6 +233,48 @@ export async function runInit(opts: InitOptions): Promise<void> {
   }
 
   p.outro(pc.green("Local Code Agent is ready."));
+}
+
+async function guideOllamaInstall(yes: boolean): Promise<void> {
+  p.log.warn("Ollama is not installed.");
+  p.log.info(`Ollama is required to run local models. It is a ~150 MB download.`);
+  p.log.info(`Installation options:`);
+  process.stderr.write(`\n  A) Download the macOS app:  https://ollama.com/download/mac\n`);
+  process.stderr.write(`  B) Command-line install script (review before running):\n`);
+  process.stderr.write(`       curl -fsSL https://ollama.com/install.sh\n\n`);
+
+  if (yes) {
+    // Non-interactive mode: open download page and continue
+    await execa("open", ["https://ollama.com/download/mac"], { reject: false });
+    p.log.info("Opened Ollama download page. Install it, then re-run: local-code-agent init");
+    process.exit(0);
+  }
+
+  const choice = await p.select({
+    message: "How would you like to install Ollama?",
+    options: [
+      { value: "open_page", label: "Open download page in browser" },
+      { value: "show_script", label: "Show install script command (I will run it myself)" },
+      { value: "skip", label: "Skip — I will install Ollama manually" },
+    ],
+  });
+
+  if (p.isCancel(choice) || choice === "skip") {
+    p.log.info("Re-run `local-code-agent init` after installing Ollama.");
+    process.exit(0);
+  }
+
+  if (choice === "open_page") {
+    await execa("open", ["https://ollama.com/download/mac"], { reject: false });
+    p.log.success("Opened https://ollama.com/download/mac in your browser.");
+    p.log.info("After installation, open the Ollama app, then come back and press Enter.");
+    await p.text({ message: "Press Enter when Ollama is running…", placeholder: "" });
+  } else if (choice === "show_script") {
+    process.stderr.write(`\nRun this command in your terminal:\n\n`);
+    process.stderr.write(`  curl -fsSL https://ollama.com/install.sh | sh\n\n`);
+    p.log.info("After running the script, come back and press Enter.");
+    await p.text({ message: "Press Enter when Ollama is running…", placeholder: "" });
+  }
 }
 
 async function findExecutable(): Promise<string> {
