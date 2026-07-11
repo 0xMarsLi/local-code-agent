@@ -10,36 +10,51 @@ export interface SupportedModel {
   defaultTemperature: number;
   recommendedContexts: number[];
   approximateSizeGb: number;
+  sweScore?: number;
 }
 
 export const MODEL_REGISTRY: Record<string, SupportedModel> = {
-  ornith: {
-    id: "ornith",
+  "ornith-9b": {
+    id: "ornith-9b",
     displayName: "Ornith 9B",
     ollamaModel: "ornith:9b",
-    ollamaAlias: "local-code-agent-ornith",
+    ollamaAlias: "local-slm-agent-ornith",
     category: "specialized-coding",
-    minMemoryGb: 8,
+    minMemoryGb: 16,
     recommendedMemoryGb: 16,
     supportsTools: true,
     defaultTemperature: 0.2,
-    recommendedContexts: [16384, 32768, 65536],
+    recommendedContexts: [16384, 32768],
     approximateSizeGb: 5.6,
+    sweScore: 69.4,
   },
-  qwen: {
-    id: "qwen",
-    displayName: "Qwen2.5-Coder 7B",
-    ollamaModel: "qwen2.5-coder:7b",
-    ollamaAlias: "local-code-agent-qwen",
-    category: "general-coding",
-    minMemoryGb: 8,
-    recommendedMemoryGb: 16,
+  "ornith-35b": {
+    id: "ornith-35b",
+    displayName: "Ornith 35B",
+    ollamaModel: "ornith:35b",
+    ollamaAlias: "local-slm-agent-ornith-35b",
+    category: "specialized-coding",
+    minMemoryGb: 32,
+    recommendedMemoryGb: 32,
     supportsTools: true,
     defaultTemperature: 0.2,
-    recommendedContexts: [16384, 32768, 65536],
-    approximateSizeGb: 4.7,
+    recommendedContexts: [32768, 65536],
+    approximateSizeGb: 22,
+    sweScore: 75.6,
   },
 };
+
+// Ordered by preference — first model whose minMemoryGb fits is selected
+const RECOMMENDATION_ORDER = ["ornith-35b", "ornith-9b"];
+
+export function getRecommendedModelId(totalMemoryGb: number): string {
+  for (const id of RECOMMENDATION_ORDER) {
+    if (totalMemoryGb >= MODEL_REGISTRY[id].minMemoryGb) {
+      return id;
+    }
+  }
+  return "ornith-9b";
+}
 
 export function getModel(id: string): SupportedModel {
   const model = MODEL_REGISTRY[id];

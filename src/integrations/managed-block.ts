@@ -1,8 +1,8 @@
 import { readFile, writeFile, copyFile, access, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
-const BLOCK_START = "<!-- local-code-agent:start -->";
-const BLOCK_END = "<!-- local-code-agent:end -->";
+const BLOCK_START = "<!-- local-slm-agent:start -->";
+const BLOCK_END = "<!-- local-slm-agent:end -->";
 
 const MANAGED_BLOCK_CONTENT = `## Local Code Agent
 
@@ -30,7 +30,7 @@ export async function installManagedBlock(filePath: string): Promise<void> {
   if (fileExists) {
     existing = await readFile(filePath, "utf-8");
     // Back up on first modification
-    await copyFile(filePath, filePath + ".local-code-agent.bak");
+    await copyFile(filePath, filePath + ".local-slm-agent.bak");
   }
 
   if (existing.includes(BLOCK_START)) {

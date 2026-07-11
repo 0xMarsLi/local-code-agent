@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { ConfigSchema, DEFAULT_CONFIG, type Config } from "./schema.js";
 import { logger } from "../observability/logger.js";
 
-const CONFIG_DIR = join(homedir(), ".local-code-agent");
+const CONFIG_DIR = join(homedir(), ".local-slm-agent");
 const CONFIG_PATH = join(CONFIG_DIR, "config.json");
 
 export function getConfigDir(): string {

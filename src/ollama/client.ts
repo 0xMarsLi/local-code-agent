@@ -43,8 +43,35 @@ export interface OllamaUsageMetrics {
   evaluationDurationMs?: number;
 }
 
+export interface OllamaLoadedModel {
+  name: string;
+  sizeBytes: number;
+  sizeVramBytes: number;
+  expiresAt: string;
+}
+
 export class OllamaClient {
   constructor(private readonly baseUrl: string) {}
+
+  async getLoadedModels(): Promise<OllamaLoadedModel[]> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/ps`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        models: Array<{ name: string; size: number; size_vram: number; expires_at: string }>;
+      };
+      return (data.models ?? []).map((m) => ({
+        name: m.name,
+        sizeBytes: m.size,
+        sizeVramBytes: m.size_vram,
+        expiresAt: m.expires_at,
+      }));
+    } catch {
+      return [];
+    }
+  }
 
   async isAvailable(): Promise<boolean> {
     try {

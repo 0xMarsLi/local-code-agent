@@ -100,7 +100,7 @@ export async function runInit(opts: InitOptions): Promise<void> {
     }
     selectedClients = sel as string[];
   } else {
-    p.log.warn("No supported coding agents detected. Run `local-code-agent integration add` later.");
+    p.log.warn("No supported coding agents detected. Run `local-slm-agent integration add` later.");
   }
 
   // 4. Install delegation instructions?
@@ -146,7 +146,7 @@ export async function runInit(opts: InitOptions): Promise<void> {
       await guideOllamaInstall(opts.yes);
     } else if (ollamaStatus.reason === "timeout") {
       p.log.warn("Ollama was launched but did not become ready in time.");
-      p.log.info("Open Ollama and wait for it to start, then re-run: local-code-agent init");
+      p.log.info("Open Ollama and wait for it to start, then re-run: local-slm-agent init");
       process.exit(1);
     } else {
       p.log.error("Could not start Ollama. Launch the Ollama app and retry.");
@@ -157,7 +157,7 @@ export async function runInit(opts: InitOptions): Promise<void> {
     const recheck = await checkOllamaReady();
     spin.stop(recheck.ok ? "Ollama service available" : "Ollama not ready");
     if (!recheck.ok) {
-      p.log.info("Re-run `local-code-agent init` after Ollama is running.");
+      p.log.info("Re-run `local-slm-agent init` after Ollama is running.");
       process.exit(1);
     }
   } else {
@@ -185,7 +185,7 @@ export async function runInit(opts: InitOptions): Promise<void> {
 
   // 8. Save config
   const config = await loadConfig();
-  config.model.id = modelId as "ornith" | "qwen";
+  config.model.id = modelId;
   config.model.ollamaModel = chosenModel.ollamaAlias;
   config.model.contextWindow = contextWindow;
   if (rec.profile) {
@@ -246,7 +246,7 @@ async function guideOllamaInstall(yes: boolean): Promise<void> {
   if (yes) {
     // Non-interactive mode: open download page and continue
     await execa("open", ["https://ollama.com/download/mac"], { reject: false });
-    p.log.info("Opened Ollama download page. Install it, then re-run: local-code-agent init");
+    p.log.info("Opened Ollama download page. Install it, then re-run: local-slm-agent init");
     process.exit(0);
   }
 
@@ -260,7 +260,7 @@ async function guideOllamaInstall(yes: boolean): Promise<void> {
   });
 
   if (p.isCancel(choice) || choice === "skip") {
-    p.log.info("Re-run `local-code-agent init` after installing Ollama.");
+    p.log.info("Re-run `local-slm-agent init` after installing Ollama.");
     process.exit(0);
   }
 
@@ -281,13 +281,13 @@ async function findExecutable(): Promise<string> {
   // When installed globally, the binary is on PATH
   const { execSync } = await import("node:child_process");
   try {
-    return execSync("which local-code-agent", { encoding: "utf-8" }).trim();
+    return execSync("which local-slm-agent", { encoding: "utf-8" }).trim();
   } catch {
     // Fall back to current script
     const __filename = fileURLToPath(import.meta.url);
     const __dirname = dirname(__filename);
     const distExe = join(__dirname, "..", "..", "dist", "cli", "index.js");
     const exists = await access(distExe).then(() => true).catch(() => false);
-    return exists ? `node ${distExe}` : "local-code-agent";
+    return exists ? `node ${distExe}` : "local-slm-agent";
   }
 }

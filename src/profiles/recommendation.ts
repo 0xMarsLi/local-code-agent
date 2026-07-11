@@ -1,6 +1,6 @@
 import { type SystemInfo } from "../detection/system.js";
 import { getHardwareProfile, type HardwareProfile } from "./hardware.js";
-import { MODEL_REGISTRY } from "./models.js";
+import { MODEL_REGISTRY, getRecommendedModelId } from "./models.js";
 
 export interface Recommendation {
   supported: boolean;
@@ -17,7 +17,7 @@ export function buildRecommendation(system: SystemInfo): Recommendation {
     return {
       supported: false,
       profile: null,
-      suggestedModelId: "ornith",
+      suggestedModelId: "ornith-9b",
       warnings: [
         `Total memory ${system.totalMemoryGb} GB is below the 16 GB minimum.`,
       ],
@@ -32,17 +32,19 @@ export function buildRecommendation(system: SystemInfo): Recommendation {
     warnings.push("Non-Apple-Silicon: performance may be lower.");
   }
 
-  const ornith = MODEL_REGISTRY["ornith"];
-  if (system.freeDiskGb < ornith.approximateSizeGb + 10) {
+  const suggestedModelId = getRecommendedModelId(system.totalMemoryGb);
+  const suggestedModel = MODEL_REGISTRY[suggestedModelId];
+
+  if (system.freeDiskGb < suggestedModel.approximateSizeGb + 10) {
     warnings.push(
-      `Low disk space (${system.freeDiskGb} GB). ${ornith.approximateSizeGb + 10} GB recommended for model download.`
+      `Low disk space (${system.freeDiskGb} GB). ${suggestedModel.approximateSizeGb + 10} GB recommended for model download.`
     );
   }
 
   return {
     supported: true,
     profile,
-    suggestedModelId: "ornith",
+    suggestedModelId,
     warnings,
   };
 }

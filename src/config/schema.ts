@@ -7,7 +7,7 @@ export const ConfigSchema = z.object({
     baseUrl: z.string().url().default("http://127.0.0.1:11434"),
   }),
   model: z.object({
-    id: z.enum(["ornith", "qwen"]),
+    id: z.string(),
     ollamaModel: z.string(),
     contextWindow: z.number().int().min(4096).max(131072).default(32768),
     temperature: z.number().min(0).max(2).default(0.2),
@@ -40,8 +40,8 @@ export const DEFAULT_CONFIG: Config = {
     baseUrl: "http://127.0.0.1:11434",
   },
   model: {
-    id: "ornith",
-    ollamaModel: "local-code-agent-ornith",
+    id: "ornith-9b",
+    ollamaModel: "local-slm-agent-ornith",
     contextWindow: 32768,
     temperature: 0.2,
   },

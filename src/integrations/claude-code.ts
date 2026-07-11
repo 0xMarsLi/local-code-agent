@@ -10,7 +10,7 @@ export async function registerClaudeMcp(mcpExecutable: string): Promise<void> {
   // claude mcp add --transport stdio --scope user local-code-agent -- <executable> mcp
   await execa(
     "claude",
-    ["mcp", "add", "--transport", "stdio", "--scope", "user", "local-code-agent", "--", mcpExecutable, "mcp"],
+    ["mcp", "add", "--transport", "stdio", "--scope", "user", "local-slm-agent", "--", mcpExecutable, "mcp"],
     { stdio: "pipe" }
   );
   logger.info("Claude Code MCP server registered.");
@@ -18,7 +18,7 @@ export async function registerClaudeMcp(mcpExecutable: string): Promise<void> {
 
 export async function removeClaudeMcp(): Promise<void> {
   try {
-    await execa("claude", ["mcp", "remove", "local-code-agent", "--scope", "user"], { stdio: "pipe" });
+    await execa("claude", ["mcp", "remove", "local-slm-agent", "--scope", "user"], { stdio: "pipe" });
     logger.info("Claude Code MCP server removed.");
   } catch (err) {
     logger.warn(`Could not remove Claude MCP registration: ${err instanceof Error ? err.message : String(err)}`);
@@ -28,7 +28,7 @@ export async function removeClaudeMcp(): Promise<void> {
 export async function verifyClaudeMcpRegistration(): Promise<boolean> {
   try {
     const result = await execa("claude", ["mcp", "list"], { stdio: "pipe" });
-    return result.stdout.includes("local-code-agent");
+    return result.stdout.includes("local-slm-agent");
   } catch {
     return false;
   }

@@ -42,7 +42,7 @@ describe("installManagedBlock", () => {
     await installManagedBlock(path);
     await installManagedBlock(path);
     const content = await readFile(path, "utf-8");
-    const count = (content.match(/local-code-agent:start/g) ?? []).length;
+    const count = (content.match(/local-slm-agent:start/g) ?? []).length;
     expect(count).toBe(1);
   });
 

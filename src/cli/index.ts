@@ -6,12 +6,14 @@ import { runModelList, runModelUse } from "./model.js";
 import { runIntegrationAdd, runIntegrationRemove } from "./integration.js";
 import { runConfigGet, runConfigSet } from "./config.js";
 import { runUninstall } from "./uninstall.js";
+import { runLogs } from "./logs.js";
+import { runUsage } from "./usage.js";
 import { startMcpServer } from "../mcp/server.js";
 
 const program = new Command();
 
 program
-  .name("local-code-agent")
+  .name("local-slm-agent")
   .description("A local implementation agent for Claude Code, Codex, and other MCP clients.")
   .version("0.1.0");
 
@@ -89,6 +91,23 @@ config
   .description("Set a configuration value (e.g. model.contextWindow 32768)")
   .action(async (key: string, value: string) => {
     await runConfigSet(key, value);
+  });
+
+program
+  .command("logs")
+  .description("Show the last-task human-readable log for this repository")
+  .option("-n, --tail <lines>", "Show last N lines", (v) => parseInt(v, 10))
+  .option("--history", "Also print recent task summary list")
+  .action(async (opts) => {
+    await runLogs({ tail: opts.tail, follow: opts.history ?? false });
+  });
+
+program
+  .command("usage")
+  .description("Show token and task usage statistics")
+  .option("--project", "Show per-task history for the current repository instead of global totals")
+  .action(async (opts) => {
+    await runUsage({ project: opts.project ?? false });
   });
 
 program

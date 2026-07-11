@@ -80,26 +80,20 @@ function applyBySearchReplace(original: string, patch: string, _targetPath: stri
   let result = original;
 
   for (const hunk of hunks) {
-    const removed = hunk.lines
-      .filter((l) => l.startsWith("-"))
-      .map((l) => l.slice(1))
-      .join("\n");
-    const added = hunk.lines
-      .filter((l) => l.startsWith("+"))
+    // search = context + removed lines (what actually appears in the file)
+    const search = hunk.lines
+      .filter((l) => l.startsWith(" ") || l.startsWith("-"))
       .map((l) => l.slice(1))
       .join("\n");
 
-    if (removed && result.includes(removed)) {
-      result = result.replace(removed, added);
-    } else if (!removed && added) {
-      // Pure insertion — append context before insertion point
-      const contextBefore = hunk.lines
-        .filter((l) => l.startsWith(" "))
-        .map((l) => l.slice(1))
-        .join("\n");
-      if (contextBefore && result.includes(contextBefore)) {
-        result = result.replace(contextBefore, contextBefore + "\n" + added);
-      }
+    // replace = context + added lines
+    const replace = hunk.lines
+      .filter((l) => l.startsWith(" ") || l.startsWith("+"))
+      .map((l) => l.slice(1))
+      .join("\n");
+
+    if (search && result.includes(search)) {
+      result = result.replace(search, replace);
     }
   }
 

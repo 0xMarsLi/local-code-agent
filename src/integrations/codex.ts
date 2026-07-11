@@ -12,7 +12,7 @@ const CODEX_INSTRUCTION_PATH = join(CODEX_CONFIG_DIR, "AGENTS.md");
 export async function registerCodexMcp(mcpExecutable: string): Promise<void> {
   // Try native codex mcp add first
   try {
-    await execa("codex", ["mcp", "add", "local-code-agent", "--", mcpExecutable, "mcp"], { stdio: "pipe" });
+    await execa("codex", ["mcp", "add", "local-slm-agent", "--", mcpExecutable, "mcp"], { stdio: "pipe" });
     logger.info("Codex MCP server registered via CLI.");
     return;
   } catch {
@@ -30,7 +30,7 @@ export async function registerCodexMcp(mcpExecutable: string): Promise<void> {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mcpServers = (config.mcpServers as any) ?? {};
-  mcpServers["local-code-agent"] = {
+  mcpServers["local-slm-agent"] = {
     command: mcpExecutable,
     args: ["mcp"],
     type: "stdio",
@@ -43,7 +43,7 @@ export async function registerCodexMcp(mcpExecutable: string): Promise<void> {
 
 export async function removeCodexMcp(): Promise<void> {
   try {
-    await execa("codex", ["mcp", "remove", "local-code-agent"], { stdio: "pipe" });
+    await execa("codex", ["mcp", "remove", "local-slm-agent"], { stdio: "pipe" });
     logger.info("Codex MCP server removed via CLI.");
     return;
   } catch {
@@ -57,7 +57,7 @@ export async function removeCodexMcp(): Promise<void> {
   const config = JSON.parse(raw) as Record<string, unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mcpServers = (config.mcpServers as any) ?? {};
-  delete mcpServers["local-code-agent"];
+  delete mcpServers["local-slm-agent"];
   config.mcpServers = mcpServers;
 
   await writeFile(CODEX_CONFIG_PATH, JSON.stringify(config, null, 2) + "\n", "utf-8");
@@ -66,13 +66,13 @@ export async function removeCodexMcp(): Promise<void> {
 export async function verifyCodexMcpRegistration(): Promise<boolean> {
   try {
     const result = await execa("codex", ["mcp", "list"], { stdio: "pipe" });
-    return result.stdout.includes("local-code-agent");
+    return result.stdout.includes("local-slm-agent");
   } catch {
     // Check config file
     const exists = await access(CODEX_CONFIG_PATH).then(() => true).catch(() => false);
     if (!exists) return false;
     const raw = await readFile(CODEX_CONFIG_PATH, "utf-8");
-    return raw.includes("local-code-agent");
+    return raw.includes("local-slm-agent");
   }
 }
 

@@ -1,13 +1,13 @@
 {
-  "name": "local-code-agent",
+  "name": "local-slm-agent",
   "version": "0.1.0",
-  "description": "A local implementation agent for Claude Code, Codex, and other MCP clients.",
+  "description": "An MCP server that delegates tasks to local small language models (SLM) via Ollama.",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
   },
   "bin": {
-    "local-code-agent": "./dist/cli/index.js"
+    "local-slm-agent": "./dist/cli/index.js"
   },
   "main": "./dist/index.js",
   "exports": {
@@ -38,10 +38,11 @@
   },
   "keywords": [
     "mcp",
+    "slm",
     "local-llm",
     "ollama",
-    "claude-code",
-    "coding-agent"
+    "agent",
+    "local-ai"
   ],
   "license": "MIT"
 }

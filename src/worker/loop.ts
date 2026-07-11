@@ -16,6 +16,7 @@ import { runCommand } from "../tools/run-command.js";
 import { toolGetGitStatus } from "../tools/git-status.js";
 import { toolGetGitDiff } from "../tools/git-diff.js";
 import { logger } from "../observability/logger.js";
+import { type TaskLogger } from "../observability/task-logger.js";
 
 export interface LoopContext {
   ollamaModel: string;
@@ -23,6 +24,7 @@ export interface LoopContext {
   policy: PathPolicy;
   limits: WorkerLimits;
   journal: ChangeJournal;
+  taskLogger?: TaskLogger;
 }
 
 export interface LoopState {
@@ -224,6 +226,19 @@ export async function runWorkerLoop(
       state.aggregatedMetrics.modelLoadDurationMs = response.metrics.modelLoadDurationMs;
     }
 
+    // Log model turn (full content for diagnosis)
+    ctx.taskLogger?.emit({
+      type: "model_turn",
+      ts: Date.now(),
+      iteration: state.iterations,
+      role: "assistant",
+      content: response.message.content ?? "",
+      toolCalls: response.message.tool_calls?.map((tc) => ({
+        name: tc.function.name,
+        args: tc.function.arguments,
+      })),
+    });
+
     state.messages.push(response.message);
 
     // Check for final JSON response
@@ -239,7 +254,6 @@ export async function runWorkerLoop(
 
     // Process tool calls
     if (!response.message.tool_calls?.length) {
-      // Model responded without tools and no final JSON — continue
       state.messages.push({
         role: "user",
         content: "Continue implementing the task. Use tools to make progress or return the final JSON.",
@@ -249,6 +263,14 @@ export async function runWorkerLoop(
 
     for (const toolCall of response.message.tool_calls) {
       const toolResult = await executeToolCall(toolCall.function.name, toolCall.function.arguments, ctx, state);
+      // Log tool response turn
+      ctx.taskLogger?.emit({
+        type: "model_turn",
+        ts: Date.now(),
+        iteration: state.iterations,
+        role: "tool",
+        content: JSON.stringify(toolResult),
+      });
       state.messages.push({
         role: "tool",
         content: JSON.stringify(toolResult),
@@ -275,6 +297,8 @@ async function executeToolCall(
           { directory: args.directory as string | undefined, pattern: args.pattern as string | undefined },
           ctx.policy
         );
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "list_files",
+          detail: { directory: args.directory ?? ".", pattern: args.pattern, fileCount: result.files.length } });
         return result;
       }
 
@@ -288,6 +312,9 @@ async function executeToolCall(
           ctx.policy
         );
         result.matches.forEach((m) => state.inspectedFiles.add(m.file));
+        const matchFiles = [...new Set(result.matches.map((m) => m.file))];
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "search_code",
+          detail: { query: args.query, matchCount: result.matches.length, files: matchFiles.slice(0, 10) } });
         return result;
       }
 
@@ -301,7 +328,10 @@ async function executeToolCall(
           ctx.policy
         );
         state.inspectedFiles.add(args.path as string);
-        return result;
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "read_file",
+          detail: { path: args.path, startLine: args.start_line, endLine: args.end_line,
+            totalLines: result.totalLines, bytes: result.content.length } });
+        return { content: result.content, truncated: result.truncated, totalLines: result.totalLines };
       }
 
       case "apply_patch": {
@@ -311,6 +341,8 @@ async function executeToolCall(
           ctx.journal
         );
         state.changedFiles.add(args.path as string);
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "apply_patch",
+          detail: { path: args.path, beforeHash: result.beforeHash, afterHash: result.afterHash } });
         if (state.changedFiles.size > ctx.limits.maxChangedFiles) {
           throw new Error(`Changed files limit (${ctx.limits.maxChangedFiles}) exceeded.`);
         }
@@ -324,30 +356,40 @@ async function executeToolCall(
           ctx.journal
         );
         state.changedFiles.add(args.path as string);
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "write_file",
+          detail: { path: args.path, bytes: (args.content as string).length } });
         return { success: true };
       }
 
       case "run_command": {
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "run_command",
+          detail: { command: args.command } });
         const result = await runCommand(
           { command: args.command as string, timeoutMs: args.timeout_ms as number | undefined },
           ctx.repositoryRoot,
           ctx.limits.maxCommandDurationMs
         );
+        const output = (result.stdout + "\n" + result.stderr).trim();
         state.commandsRun.push({
           command: args.command as string,
           exitCode: result.exitCode,
           durationMs: result.durationMs,
-          outputSummary: (result.stdout + "\n" + result.stderr).trim().slice(0, 4_000),
-          truncated: result.truncated,
+          outputSummary: output.slice(0, 4_000),
+          truncated: result.truncated || output.length > 4_000,
         });
-        return { exitCode: result.exitCode, output: result.stdout + result.stderr };
+        ctx.taskLogger?.emit({ type: "command_result", ts: Date.now(), iteration: state.iterations,
+          command: args.command as string, exitCode: result.exitCode, durationMs: result.durationMs,
+          outputPreview: output.slice(0, 4_000) });
+        return { exitCode: result.exitCode, output };
       }
 
       case "get_git_status": {
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "get_git_status", detail: {} });
         return await toolGetGitStatus(ctx.repositoryRoot);
       }
 
       case "get_git_diff": {
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "get_git_diff", detail: {} });
         return await toolGetGitDiff(
           ctx.repositoryRoot,
           args.paths as string[] | undefined

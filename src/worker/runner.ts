@@ -10,11 +10,14 @@ import { resolveRepositoryRoot } from "../repository/root.js";
 import { getGitStatus, parseGitStatus } from "../repository/git.js";
 import { toolGetGitDiff } from "../tools/git-diff.js";
 import { evaluateMemoryGuard } from "../profiles/hardware.js";
+import { MODEL_REGISTRY } from "../profiles/models.js";
 import { buildSystemPrompt } from "./prompts/shared.js";
 import { patchSystemPrompt as ornithPatch } from "./prompts/ornith.js";
 import { patchSystemPrompt as qwenPatch } from "./prompts/qwen.js";
 import { logger } from "../observability/logger.js";
-import os from "node:os";
+import { TaskLogger } from "../observability/task-logger.js";
+import { basename } from "node:path";
+import { randomUUID } from "node:crypto";
 
 function isAmbiguousTask(input: DelegateImplementationInput): boolean {
   const lowered = input.task.toLowerCase();
@@ -33,9 +36,17 @@ export async function runDelegate(
     );
   }
 
-  // Memory guard
-  const availableGb = os.freemem() / 1024 ** 3;
-  const guard = evaluateMemoryGuard(availableGb, config.model.contextWindow);
+  // Query Ollama for currently loaded models to get accurate memory pressure
+  const client = new OllamaClient(config.runtime.baseUrl);
+  const loadedModels = await client.getLoadedModels().catch(() => []);
+  const loadedModelBytes = loadedModels.reduce((sum, m) => sum + m.sizeVramBytes, 0);
+
+  const guard = evaluateMemoryGuard({
+    configuredContext: config.model.contextWindow,
+    loadedModelBytes,
+    archFamily: MODEL_REGISTRY[config.model.id]?.ollamaModel.startsWith("ornith") ? "qwen35" : undefined,
+  });
+
   if (guard.action === "refuse") {
     return makeRejectedResult(`Insufficient memory: ${guard.warning}`);
   }
@@ -86,19 +97,33 @@ export async function runDelegate(
 
   // Build system prompt
   let systemPrompt = buildSystemPrompt(input);
-  if (config.model.id === "ornith") {
+  const modelEntry = MODEL_REGISTRY[config.model.id];
+  if (modelEntry?.ollamaModel.startsWith("ornith")) {
     systemPrompt = ornithPatch(systemPrompt);
-  } else if (config.model.id === "qwen") {
+  } else if (modelEntry?.ollamaModel.startsWith("qwen")) {
     systemPrompt = qwenPatch(systemPrompt);
   }
-
-  const client = new OllamaClient(config.runtime.baseUrl);
 
   if (!(await client.isAvailable())) {
     return makeFailedResult("Ollama service is not available.");
   }
 
   const startMs = Date.now();
+  const taskId = randomUUID().slice(0, 8);
+  const repoName = basename(repoRoot);
+  const maxIter = input.maxIterations ?? config.worker.maxIterations;
+
+  const taskLogger = new TaskLogger(taskId, repoRoot, repoName);
+  await taskLogger.init();
+  taskLogger.emit({
+    type: "task_start",
+    ts: Date.now(),
+    taskId,
+    task: input.task,
+    model: config.model.ollamaModel,
+    maxIterations: maxIter,
+    repoRoot,
+  });
 
   let loopState;
   try {
@@ -108,6 +133,7 @@ export async function runDelegate(
       policy,
       limits,
       journal,
+      taskLogger,
     });
   } catch (err) {
     await journal.rollback();
@@ -123,6 +149,7 @@ export async function runDelegate(
     const diffResult = await toolGetGitDiff(repoRoot);
     diff = diffResult.diff;
     diffTruncated = diffResult.truncated;
+    await taskLogger.writeDiff(diffResult.diff);
   } catch {
     // Not a git repo or diff failed
   }
@@ -151,11 +178,47 @@ export async function runDelegate(
       ? loopState.commandsRun.every((c) => c.exitCode === 0)
       : null;
 
+  const durationMs = Date.now() - startMs;
+  const finalStatus = loopState.finalStatus ?? "failed";
+  const changedFiles = Array.from(loopState.changedFiles);
+
+  taskLogger.emit({
+    type: "task_end",
+    ts: Date.now(),
+    taskId,
+    status: finalStatus,
+    summary: loopState.finalSummary ?? "Worker did not produce a final summary.",
+    iterations: loopState.iterations,
+    durationMs,
+    filesChanged: changedFiles,
+    filesInspected: Array.from(loopState.inspectedFiles),
+    commandsRun: loopState.commandsRun.length,
+    testsPassed,
+    promptTokens: loopState.aggregatedMetrics.promptTokens,
+    completionTokens: loopState.aggregatedMetrics.completionTokens,
+  });
+
+  await taskLogger.flush({
+    ts: startMs,
+    taskId,
+    repo: repoRoot,
+    repoName,
+    status: finalStatus,
+    task: input.task.slice(0, 200),
+    iterations: loopState.iterations,
+    durationMs,
+    filesChanged: changedFiles.length,
+    commandsRun: loopState.commandsRun.length,
+    testsPassed,
+    promptTokens: loopState.aggregatedMetrics.promptTokens,
+    completionTokens: loopState.aggregatedMetrics.completionTokens,
+  });
+
   const result: ImplementationResult = {
-    status: loopState.finalStatus ?? "failed",
+    status: finalStatus,
     summary: loopState.finalSummary ?? "Worker did not produce a final summary.",
     inspectedFiles: Array.from(loopState.inspectedFiles),
-    changedFiles: Array.from(loopState.changedFiles),
+    changedFiles,
     commandsRun: loopState.commandsRun,
     criteria,
     testsPassed,
@@ -164,11 +227,13 @@ export async function runDelegate(
     remainingIssues: loopState.remainingIssues,
     metrics: {
       iterations: loopState.iterations,
-      durationMs: Date.now() - startMs,
+      durationMs,
       localPromptTokens: loopState.aggregatedMetrics.promptTokens,
       localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
       modelLoadDurationMs: loopState.aggregatedMetrics.modelLoadDurationMs,
     },
+    taskLogPath: taskLogger.getLastTaskLogPath(),
+    taskId,
   };
 
   return compactResult(result);

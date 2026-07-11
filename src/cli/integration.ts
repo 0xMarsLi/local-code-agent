@@ -6,9 +6,9 @@ import { execSync } from "node:child_process";
 
 async function findMcpExecutable(): Promise<string> {
   try {
-    return execSync("which local-code-agent", { encoding: "utf-8" }).trim();
+    return execSync("which local-slm-agent", { encoding: "utf-8" }).trim();
   } catch {
-    return "local-code-agent";
+    return "local-slm-agent";
   }
 }
 

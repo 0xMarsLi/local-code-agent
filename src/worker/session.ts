@@ -44,4 +44,8 @@ export interface ImplementationResult {
     modelLoadDurationMs?: number;
     evaluationDurationMs?: number;
   };
+  // Path to human-readable task log for this run
+  taskLogPath?: string;
+  // Short ID for use with get_task_log
+  taskId?: string;
 }

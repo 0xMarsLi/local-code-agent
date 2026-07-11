@@ -59,7 +59,7 @@ export async function runDoctor(): Promise<void> {
   checks.push({
     name: "Configuration",
     status: cfgExists ? "PASS" : "WARN",
-    detail: cfgExists ? "~/.local-code-agent/config.json" : "Not initialized — run 'local-code-agent init'",
+    detail: cfgExists ? "~/.local-slm-agent/config.json" : "Not initialized — run 'local-slm-agent init'",
   });
 
   // Disk space
