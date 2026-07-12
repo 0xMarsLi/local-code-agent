@@ -1,14 +1,14 @@
 import { OllamaClient } from "../ollama/client.js";
 import { type Config } from "../config/schema.js";
 import { type DelegateImplementationInput, type ImplementationResult } from "./session.js";
-import { makeRejectedResult, makeFailedResult, compactResult } from "./result.js";
+import { makeFailedResult, makeNeedsCloudAgentResult, compactResult } from "./result.js";
 import { buildLimits } from "./limits.js";
 import { runWorkerLoop } from "./loop.js";
-import { ChangeJournal } from "../repository/change-journal.js";
 import { buildPathPolicy } from "../repository/policy.js";
 import { resolveRepositoryRoot } from "../repository/root.js";
-import { getGitStatus, parseGitStatus } from "../repository/git.js";
-import { toolGetGitDiff } from "../tools/git-diff.js";
+import { repositoryPreflight } from "../repository/preflight.js";
+import { createTaskWorkspace, type TaskWorkspace } from "../repository/workspace.js";
+import { validateFinalChanges } from "../repository/policy-gate.js";
 import { evaluateMemoryGuard } from "../profiles/hardware.js";
 import { MODEL_REGISTRY } from "../profiles/models.js";
 import { buildSystemPrompt } from "./prompts/shared.js";
@@ -16,11 +16,12 @@ import { patchSystemPrompt as ornithPatch } from "./prompts/ornith.js";
 import { patchSystemPrompt as qwenPatch } from "./prompts/qwen.js";
 import { logger } from "../observability/logger.js";
 import { TaskLogger } from "../observability/task-logger.js";
+import { runCommand } from "../tools/run-command.js";
 import { basename } from "node:path";
 import { randomUUID } from "node:crypto";
 
 function isAmbiguousTask(input: DelegateImplementationInput): boolean {
-  const lowered = input.task.toLowerCase();
+  const lowered = input.objective.toLowerCase();
   const ambiguousKeywords = ["redesign", "rearchitect", "scalable architecture", "best way to", "decide how to"];
   return ambiguousKeywords.some((k) => lowered.includes(k));
 }
@@ -31,8 +32,9 @@ export async function runDelegate(
 ): Promise<ImplementationResult> {
   // Validate task is not architecture/ambiguous work
   if (isAmbiguousTask(input)) {
-    return makeRejectedResult(
-      "Task appears to require architecture decisions or is ambiguous. Provide a concrete, bounded plan with acceptance criteria."
+    return makeFailedResult(
+      "Task appears to require architecture decisions or is ambiguous. Provide a concrete, bounded plan with acceptance criteria.",
+      "ambiguous_task"
     );
   }
 
@@ -48,12 +50,11 @@ export async function runDelegate(
   });
 
   if (guard.action === "refuse") {
-    return makeRejectedResult(`Insufficient memory: ${guard.warning}`);
+    return makeFailedResult(`Insufficient memory: ${guard.warning}`, "worker_error");
   }
   if (guard.warning) {
     logger.warn(guard.warning);
   }
-  // contextWindow used for limits only; Ollama alias is pre-configured with the right ctx
   const _contextWindow = guard.contextWindow ?? config.model.contextWindow;
   void _contextWindow;
 
@@ -62,31 +63,19 @@ export async function runDelegate(
   try {
     repoRoot = await resolveRepositoryRoot(input.workingDirectory);
   } catch (err) {
-    return makeRejectedResult(
-      `Cannot determine repository root: ${err instanceof Error ? err.message : String(err)}`
+    return makeFailedResult(
+      `Cannot determine repository root: ${err instanceof Error ? err.message : String(err)}`,
+      "unsupported_repository_state"
     );
   }
 
   logger.info(`Repository root: ${repoRoot}`);
 
-  // Capture pre-existing changes (used in result metadata)
-  const preExistingFiles: string[] = [];
-  try {
-    const statusOutput = await getGitStatus(repoRoot);
-    preExistingFiles.push(...parseGitStatus(statusOutput).files);
-  } catch {
-    // Not a git repo
+  // Repository preflight checks
+  const preflight = await repositoryPreflight(repoRoot);
+  if (!preflight.ok) {
+    return makeFailedResult(preflight.reason, "unsupported_repository_state");
   }
-  void preExistingFiles;
-
-  const policy = buildPathPolicy(
-    repoRoot,
-    input.allowedPaths ?? [],
-    input.forbiddenPaths ?? [],
-    config.security.denySensitiveFiles
-  );
-
-  const journal = new ChangeJournal();
 
   const limits = buildLimits({
     maxIterations: input.maxIterations ?? config.worker.maxIterations,
@@ -105,7 +94,7 @@ export async function runDelegate(
   }
 
   if (!(await client.isAvailable())) {
-    return makeFailedResult("Ollama service is not available.");
+    return makeFailedResult("Ollama service is not available.", "worker_error");
   }
 
   const startMs = Date.now();
@@ -119,112 +108,393 @@ export async function runDelegate(
     type: "task_start",
     ts: Date.now(),
     taskId,
-    task: input.task,
+    task: input.objective,
     model: config.model.ollamaModel,
     maxIterations: maxIter,
     repoRoot,
   });
 
-  let loopState;
+  // Create isolated task workspace
+  let workspace: TaskWorkspace | null = null;
   try {
-    loopState = await runWorkerLoop(client, systemPrompt, {
-      ollamaModel: config.model.ollamaModel,
-      repositoryRoot: repoRoot,
-      policy,
-      limits,
-      journal,
-      taskLogger,
-    });
+    workspace = await createTaskWorkspace({ repositoryRoot: repoRoot, taskId });
   } catch (err) {
-    await journal.rollback();
     return makeFailedResult(
-      `Worker loop error: ${err instanceof Error ? err.message : String(err)}`
+      `Failed to create task workspace: ${err instanceof Error ? err.message : String(err)}`,
+      "worker_error"
     );
   }
 
-  // Collect diff
-  let diff = "";
-  let diffTruncated = false;
+  // result holds the final return value. The finally block appends cleanup warnings
+  // to result.warnings by mutating the object reference, ensuring they are always propagated.
+  let result: ImplementationResult | null = null;
+
   try {
-    const diffResult = await toolGetGitDiff(repoRoot);
-    diff = diffResult.diff;
-    diffTruncated = diffResult.truncated;
+    result = await runDelegateWithWorkspace(
+      workspace,
+      input,
+      config,
+      client,
+      systemPrompt,
+      limits,
+      taskLogger,
+      taskId,
+      repoRoot,
+      repoName,
+      startMs
+    );
+    return result;
+  } catch (err) {
+    result = makeFailedResult(
+      `Worker loop error: ${err instanceof Error ? err.message : String(err)}`,
+      "worker_error"
+    );
+    return result;
+  } finally {
+    const cleanupResult = await workspace.cleanup();
+    if (!cleanupResult.ok && cleanupResult.warning && result) {
+      result.warnings.push(cleanupResult.warning);
+    }
+  }
+}
+
+async function runDelegateWithWorkspace(
+  workspace: TaskWorkspace,
+  input: DelegateImplementationInput,
+  config: Config,
+  client: OllamaClient,
+  systemPrompt: string,
+  limits: ReturnType<typeof import("./limits.js").buildLimits>,
+  taskLogger: TaskLogger,
+  taskId: string,
+  repoRoot: string,
+  repoName: string,
+  startMs: number
+): Promise<ImplementationResult> {
+  const policy = buildPathPolicy(
+    workspace.workspaceRoot,
+    input.allowedPaths,
+    input.forbiddenPaths ?? [],
+    config.security.denySensitiveFiles
+  );
+
+  const loopState = await runWorkerLoop(client, systemPrompt, {
+    ollamaModel: config.model.ollamaModel,
+    repositoryRoot: workspace.workspaceRoot,
+    policy,
+    limits,
+    taskLogger,
+  });
+
+  const termination = loopState.termination;
+  const durationMs = Date.now() - startMs;
+
+  // Handle non-finish_requested terminations (no supervisor gate needed)
+  if (!termination || termination.kind !== "finish_requested") {
+    let diffResult = { diff: "", changedFiles: [] as string[], truncated: false };
+    try {
+      diffResult = await workspace.workerDiff();
+      await taskLogger.writeDiff(diffResult.diff);
+    } catch {
+      // diff unavailable — use empty
+    }
+
+    if (termination?.kind === "escalated") {
+      const baseResult = makeNeedsCloudAgentResult(termination.reason, termination.summary);
+      return compactResult({
+        ...baseResult,
+        warnings: [],
+        inspectedFiles: Array.from(loopState.inspectedFiles),
+        changedFiles: diffResult.changedFiles,
+        commandsRun: loopState.commandsRun,
+        diff: diffResult.diff,
+        diffTruncated: diffResult.truncated,
+        remainingIssues: termination.observations,
+        metrics: {
+          iterations: loopState.iterations,
+          durationMs,
+          localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
+          modelLoadDurationMs: loopState.aggregatedMetrics.modelLoadDurationMs,
+        },
+        taskLogPath: taskLogger.getLastTaskLogPath(),
+        taskId,
+        criteria: input.acceptanceCriteria.map((criterion) => ({
+          criterion,
+          status: "not_verified" as const,
+        })),
+        testsPassed: null,
+      });
+    }
+
+    const terminationReason: import("./session.js").TaskReason = !termination
+      ? "worker_error"
+      : termination.kind === "timed_out"
+        ? termination.reason
+        : termination.reason === "invalid_tool_calls"
+          ? "worker_error"
+          : termination.reason;
+
+    const terminationSummary = !termination
+      ? "Worker did not produce a final result."
+      : termination.kind === "timed_out"
+        ? `Task ${termination.reason === "iteration_limit" ? "iteration" : "duration"} limit reached.`
+        : termination.summary;
+
+    const failedStatus: "failed" | "timed_out" = !termination || termination.kind === "failed" ? "failed" : "timed_out";
+
+    emitTaskEnd(taskLogger, taskId, failedStatus, terminationSummary, loopState, durationMs, null);
+    await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, failedStatus, input.objective, loopState, durationMs, null);
+
+    return compactResult({
+      status: failedStatus,
+      reason: terminationReason,
+      summary: terminationSummary,
+      warnings: [],
+      inspectedFiles: Array.from(loopState.inspectedFiles),
+      changedFiles: diffResult.changedFiles,
+      commandsRun: loopState.commandsRun,
+      criteria: input.acceptanceCriteria.map((criterion) => ({
+        criterion,
+        status: "not_verified" as const,
+      })),
+      testsPassed: null,
+      diff: diffResult.diff,
+      diffTruncated: diffResult.truncated,
+      remainingIssues: [],
+      metrics: {
+        iterations: loopState.iterations,
+        durationMs,
+        localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+        localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
+        modelLoadDurationMs: loopState.aggregatedMetrics.modelLoadDurationMs,
+      },
+      taskLogPath: taskLogger.getLastTaskLogPath(),
+      taskId,
+    });
+  }
+
+  // finish_requested: supervisor final gate
+  const finishSummary = termination.summary;
+  const knownLimitations = termination.knownLimitations;
+
+  // Get diff after worker finishes
+  let diffResult = { diff: "", changedFiles: [] as string[], truncated: false };
+  try {
+    diffResult = await workspace.workerDiff();
+  } catch {
+    // use empty diff
+  }
+
+  // Validate changed file count
+  if (diffResult.changedFiles.length > limits.maxChangedFiles) {
+    return compactResult(makeFailedResult(
+      `Too many files changed: ${diffResult.changedFiles.length} > ${limits.maxChangedFiles}`,
+      "policy_violation",
+      [],
+      {
+        inspectedFiles: Array.from(loopState.inspectedFiles),
+        changedFiles: diffResult.changedFiles,
+        commandsRun: loopState.commandsRun,
+        diff: diffResult.diff,
+        diffTruncated: diffResult.truncated,
+        metrics: {
+          iterations: loopState.iterations,
+          durationMs,
+          localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
+        },
+        taskLogPath: taskLogger.getLastTaskLogPath(),
+        taskId,
+      }
+    ));
+  }
+
+  // Policy gate: validate each changed path against allowedPaths/forbiddenPaths/sensitive
+  const preVerifyGate = await validateFinalChanges({
+    changedFiles: diffResult.changedFiles,
+    workspaceRoot: workspace.workspaceRoot,
+    allowedPaths: input.allowedPaths,
+    forbiddenPaths: input.forbiddenPaths ?? [],
+    denySensitiveFiles: config.security.denySensitiveFiles,
+  });
+  if (!preVerifyGate.ok) {
+    const violationSummary = preVerifyGate.violations
+      .map((v) => `${v.path} (${v.reason})`)
+      .join(", ");
+    return compactResult(makeFailedResult(
+      `Policy violation: changed files outside constraints: ${violationSummary}`,
+      "policy_violation",
+      [],
+      {
+        inspectedFiles: Array.from(loopState.inspectedFiles),
+        changedFiles: diffResult.changedFiles,
+        commandsRun: loopState.commandsRun,
+        diff: diffResult.diff,
+        diffTruncated: diffResult.truncated,
+        metrics: {
+          iterations: loopState.iterations,
+          durationMs,
+          localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
+        },
+        taskLogPath: taskLogger.getLastTaskLogPath(),
+        taskId,
+      }
+    ));
+  }
+
+  // Run verification commands independently in the workspace
+  const verificationCommands = input.verificationCommands ?? [];
+  const verificationCommandsRun: ImplementationResult["commandsRun"] = [];
+  let allVerificationPassed = true;
+
+  for (const cmd of verificationCommands) {
+    try {
+      const cmdResult = await runCommand(
+        { command: cmd, timeoutMs: limits.maxCommandDurationMs },
+        workspace.workspaceRoot,
+        limits.maxCommandDurationMs
+      );
+      const output = (cmdResult.stdout + "\n" + cmdResult.stderr).trim();
+      verificationCommandsRun.push({
+        command: cmd,
+        exitCode: cmdResult.exitCode,
+        durationMs: cmdResult.durationMs,
+        outputSummary: output.slice(0, 4_000),
+        truncated: cmdResult.truncated || output.length > 4_000,
+      });
+      if (cmdResult.exitCode !== 0) {
+        allVerificationPassed = false;
+      }
+    } catch (err) {
+      verificationCommandsRun.push({
+        command: cmd,
+        exitCode: null,
+        durationMs: 0,
+        outputSummary: `Command failed: ${err instanceof Error ? err.message : String(err)}`,
+        truncated: false,
+      });
+      allVerificationPassed = false;
+    }
+  }
+
+  // Re-check diff after verification commands (they may write files, e.g. test snapshots)
+  try {
+    diffResult = await workspace.workerDiff();
+  } catch {
+    // use previous diff
+  }
+
+  // Re-validate changed file count after verification
+  if (diffResult.changedFiles.length > limits.maxChangedFiles) {
+    return compactResult(makeFailedResult(
+      `Too many files changed after verification: ${diffResult.changedFiles.length} > ${limits.maxChangedFiles}`,
+      "policy_violation",
+      [],
+      {
+        inspectedFiles: Array.from(loopState.inspectedFiles),
+        changedFiles: diffResult.changedFiles,
+        commandsRun: [...loopState.commandsRun, ...verificationCommandsRun],
+        diff: diffResult.diff,
+        diffTruncated: diffResult.truncated,
+        metrics: {
+          iterations: loopState.iterations,
+          durationMs,
+          localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
+        },
+        taskLogPath: taskLogger.getLastTaskLogPath(),
+        taskId,
+      }
+    ));
+  }
+
+  // Policy gate again after verification commands (uses re-computed diff)
+  const postVerifyGate = await validateFinalChanges({
+    changedFiles: diffResult.changedFiles,
+    workspaceRoot: workspace.workspaceRoot,
+    allowedPaths: input.allowedPaths,
+    forbiddenPaths: input.forbiddenPaths ?? [],
+    denySensitiveFiles: config.security.denySensitiveFiles,
+  });
+  if (!postVerifyGate.ok) {
+    const violationSummary = postVerifyGate.violations
+      .map((v) => `${v.path} (${v.reason})`)
+      .join(", ");
+    return compactResult(makeFailedResult(
+      `Policy violation after verification: ${violationSummary}`,
+      "policy_violation",
+      [],
+      {
+        inspectedFiles: Array.from(loopState.inspectedFiles),
+        changedFiles: diffResult.changedFiles,
+        commandsRun: [...loopState.commandsRun, ...verificationCommandsRun],
+        diff: diffResult.diff,
+        diffTruncated: diffResult.truncated,
+        metrics: {
+          iterations: loopState.iterations,
+          durationMs,
+          localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
+        },
+        taskLogPath: taskLogger.getLastTaskLogPath(),
+        taskId,
+      }
+    ));
+  }
+
+  try {
     await taskLogger.writeDiff(diffResult.diff);
   } catch {
-    // Not a git repo or diff failed
+    // non-fatal
   }
+
+  const finalStatus = allVerificationPassed ? "completed" : "failed";
+  const finalReason = allVerificationPassed ? "completed" : "verification_failed";
+  const summary = allVerificationPassed
+    ? finishSummary
+    : `Verification failed. ${finishSummary}`;
 
   // Evaluate acceptance criteria
   const criteria = input.acceptanceCriteria.map((criterion) => {
-    const relatedCmds = loopState.commandsRun.filter(
-      (c) => c.exitCode === 0
-    );
-    const hasPassing = relatedCmds.length > 0;
+    const hasPassing = verificationCommandsRun.some((c) => c.exitCode === 0);
     return {
       criterion,
       status: (
-        loopState.finalStatus === "completed" && hasPassing
+        finalStatus === "completed" && hasPassing
           ? "passed"
-          : loopState.commandsRun.some((c) => c.exitCode !== 0)
-          ? "failed"
-          : "not_verified"
+          : verificationCommandsRun.some((c) => c.exitCode !== 0)
+            ? "failed"
+            : "not_verified"
       ) as "passed" | "failed" | "not_verified",
-      evidence: relatedCmds[0]?.outputSummary,
+      evidence: verificationCommandsRun.find((c) => c.exitCode === 0)?.outputSummary,
     };
   });
 
   const testsPassed =
-    loopState.commandsRun.length > 0
-      ? loopState.commandsRun.every((c) => c.exitCode === 0)
-      : null;
+    verificationCommandsRun.length > 0
+      ? verificationCommandsRun.every((c) => c.exitCode === 0)
+      : loopState.commandsRun.length > 0
+        ? loopState.commandsRun.every((c) => c.exitCode === 0)
+        : null;
 
-  const durationMs = Date.now() - startMs;
-  const finalStatus = loopState.finalStatus ?? "failed";
-  const changedFiles = Array.from(loopState.changedFiles);
+  emitTaskEnd(taskLogger, taskId, finalStatus, summary, loopState, durationMs, testsPassed);
+  await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, finalStatus, input.objective, loopState, durationMs, testsPassed);
 
-  taskLogger.emit({
-    type: "task_end",
-    ts: Date.now(),
-    taskId,
+  return compactResult({
     status: finalStatus,
-    summary: loopState.finalSummary ?? "Worker did not produce a final summary.",
-    iterations: loopState.iterations,
-    durationMs,
-    filesChanged: changedFiles,
-    filesInspected: Array.from(loopState.inspectedFiles),
-    commandsRun: loopState.commandsRun.length,
-    testsPassed,
-    promptTokens: loopState.aggregatedMetrics.promptTokens,
-    completionTokens: loopState.aggregatedMetrics.completionTokens,
-  });
-
-  await taskLogger.flush({
-    ts: startMs,
-    taskId,
-    repo: repoRoot,
-    repoName,
-    status: finalStatus,
-    task: input.task.slice(0, 200),
-    iterations: loopState.iterations,
-    durationMs,
-    filesChanged: changedFiles.length,
-    commandsRun: loopState.commandsRun.length,
-    testsPassed,
-    promptTokens: loopState.aggregatedMetrics.promptTokens,
-    completionTokens: loopState.aggregatedMetrics.completionTokens,
-  });
-
-  const result: ImplementationResult = {
-    status: finalStatus,
-    summary: loopState.finalSummary ?? "Worker did not produce a final summary.",
+    reason: finalReason,
+    summary,
+    warnings: knownLimitations.map((l) => `Known limitation: ${l}`),
     inspectedFiles: Array.from(loopState.inspectedFiles),
-    changedFiles,
-    commandsRun: loopState.commandsRun,
+    changedFiles: diffResult.changedFiles,
+    commandsRun: [...loopState.commandsRun, ...verificationCommandsRun],
     criteria,
     testsPassed,
-    diff,
-    diffTruncated,
-    remainingIssues: loopState.remainingIssues,
+    diff: diffResult.diff,
+    diffTruncated: diffResult.truncated,
+    remainingIssues: knownLimitations,
     metrics: {
       iterations: loopState.iterations,
       durationMs,
@@ -234,7 +504,60 @@ export async function runDelegate(
     },
     taskLogPath: taskLogger.getLastTaskLogPath(),
     taskId,
-  };
+  });
+}
 
-  return compactResult(result);
+function emitTaskEnd(
+  taskLogger: TaskLogger,
+  taskId: string,
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent",
+  summary: string,
+  loopState: { iterations: number; inspectedFiles: Set<string>; commandsRun: unknown[]; aggregatedMetrics: { promptTokens?: number; completionTokens?: number } },
+  durationMs: number,
+  testsPassed: boolean | null
+): void {
+  taskLogger.emit({
+    type: "task_end",
+    ts: Date.now(),
+    taskId,
+    status,
+    summary,
+    iterations: loopState.iterations,
+    durationMs,
+    filesChanged: [],
+    filesInspected: Array.from(loopState.inspectedFiles),
+    commandsRun: loopState.commandsRun.length,
+    testsPassed,
+    promptTokens: loopState.aggregatedMetrics.promptTokens,
+    completionTokens: loopState.aggregatedMetrics.completionTokens,
+  });
+}
+
+async function flushTaskLogger(
+  taskLogger: TaskLogger,
+  startMs: number,
+  taskId: string,
+  repoRoot: string,
+  repoName: string,
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent",
+  objective: string,
+  loopState: { iterations: number; commandsRun: unknown[]; aggregatedMetrics: { promptTokens?: number; completionTokens?: number } },
+  durationMs: number,
+  testsPassed: boolean | null
+): Promise<void> {
+  await taskLogger.flush({
+    ts: startMs,
+    taskId,
+    repo: repoRoot,
+    repoName,
+    status,
+    task: objective.slice(0, 200),
+    iterations: loopState.iterations,
+    durationMs,
+    filesChanged: 0,
+    commandsRun: loopState.commandsRun.length,
+    testsPassed,
+    promptTokens: loopState.aggregatedMetrics.promptTokens,
+    completionTokens: loopState.aggregatedMetrics.completionTokens,
+  });
 }

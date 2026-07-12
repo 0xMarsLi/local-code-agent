@@ -62,7 +62,7 @@ async function showProjectUsage(): Promise<void> {
 
   for (const s of summaries) {
     const date = new Date(s.ts).toISOString().slice(0, 16).replace("T", " ");
-    const status = s.status === "completed" ? "✅" : s.status === "partial" ? "⚠️ " : "❌";
+    const status = s.status === "completed" ? "✅" : s.status === "timed_out" ? "⏱ " : s.status === "needs_cloud_agent" ? "⬆️ " : "❌";
     const tokens = s.promptTokens != null ? `  ${s.promptTokens}p/${s.completionTokens ?? 0}c` : "";
     process.stdout.write(
       `${status} ${date}  [${s.taskId}]  ${s.task.slice(0, 55).padEnd(55)}  ${s.iterations}i ${Math.round(s.durationMs / 1000)}s${tokens}\n`

@@ -5,7 +5,7 @@ import { logger } from "../../observability/logger.js";
 
 export const TOOL_NAME = "delegate_implementation";
 
-export const TOOL_DESCRIPTION = `Execute a bounded coding task locally after the implementation approach is already clear. The worker can search the current repository, read and edit files, run permitted verification commands, fix failures within a limited number of iterations, and return a compact diff with evidence. Provide a clear task, ordered plan, objective acceptance criteria, and any path or command constraints. Do not use for requirement clarification, architecture decisions, ambiguous work, security-sensitive changes, or final review.`;
+export const TOOL_DESCRIPTION = `Delegate a clearly scoped implementation task to the local SLM worker. The worker plans and executes the implementation autonomously within the given allowed paths, runs verification commands, iterates on failures, and returns a diff with verification results. Provide an objective, acceptance criteria, allowed paths, and verification commands. Review the diff before accepting.`;
 
 export const TOOL_INPUT_SCHEMA = DelegateImplementationInputSchema;
 
@@ -16,8 +16,10 @@ export async function handleDelegateImplementation(
 
   if (!parseResult.success) {
     return JSON.stringify({
-      status: "rejected",
+      status: "failed",
+      reason: "invalid_task",
       summary: "Invalid input: " + JSON.stringify(parseResult.error.flatten()),
+      warnings: [],
       inspectedFiles: [],
       changedFiles: [],
       commandsRun: [],
@@ -31,7 +33,7 @@ export async function handleDelegateImplementation(
   }
 
   const config = await loadConfig();
-  logger.info(`Delegating task: ${parseResult.data.task.slice(0, 100)}`);
+  logger.info(`Delegating task: ${parseResult.data.objective.slice(0, 100)}`);
 
   const result = await runDelegate(parseResult.data, config);
   return JSON.stringify(result, null, 2);

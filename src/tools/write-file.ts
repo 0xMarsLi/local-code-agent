@@ -2,7 +2,7 @@ import { writeFile as fsWriteFile, access } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { assertPathAllowed, type PathPolicy } from "../security/path-policy.js";
-import { ChangeJournal } from "../repository/change-journal.js";
+import { type ChangeJournal } from "../repository/change-journal.js";
 
 const MAX_SIZE = 500_000;
 
@@ -14,7 +14,7 @@ export interface WriteFileParams {
 export async function writeFile(
   params: WriteFileParams,
   policy: PathPolicy,
-  journal: ChangeJournal,
+  journal?: ChangeJournal,
   allowOverwrite = false
 ): Promise<void> {
   await assertPathAllowed(params.path, policy);
@@ -30,7 +30,7 @@ export async function writeFile(
     throw new Error(`File already exists. Use apply_patch to modify existing files: ${params.path}`);
   }
 
-  await journal.record(abs);
+  await journal?.record(abs);
   await mkdir(dirname(abs), { recursive: true });
   await fsWriteFile(abs, params.content, "utf-8");
 }

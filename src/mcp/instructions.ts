@@ -1,4 +1,5 @@
-export const MCP_SERVER_INSTRUCTIONS = `Use delegate_implementation only after the implementation plan is clear.
-Provide objective acceptance criteria, path constraints, and verification commands.
-The worker is for bounded local implementation, not architecture, requirements, security-sensitive work, or final review.
-Review its diff and evidence before accepting the result.`;
+export const MCP_SERVER_INSTRUCTIONS = `Use delegate_implementation only after the objective, scope, and acceptance criteria are clear.
+Provide the objective, acceptance criteria, allowed paths, and verification commands.
+The worker plans and executes implementation autonomously within the given constraints.
+Do not send architecture decisions, ambiguous requirements, security-sensitive changes, or tasks without verifiable acceptance criteria.
+Review the diff and verification results before accepting the result.`;

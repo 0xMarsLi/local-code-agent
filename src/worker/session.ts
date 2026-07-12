@@ -1,23 +1,49 @@
 import { z } from "zod";
 
 export const DelegateImplementationInputSchema = z.object({
-  task: z.string().min(10).max(8_000),
-  plan: z.array(z.string().min(3).max(2_000)).min(1).max(30),
+  objective: z.string().min(10).max(8_000),
   acceptanceCriteria: z.array(z.string().min(3).max(2_000)).min(1).max(30),
-  relevantHints: z.array(z.string().max(2_000)).max(30).optional(),
-  likelyPaths: z.array(z.string().max(500)).max(50).optional(),
-  allowedPaths: z.array(z.string().max(500)).max(50).optional(),
-  forbiddenPaths: z.array(z.string().max(500)).max(50).optional(),
+  allowedPaths: z.array(z.string().min(1).max(500)).min(1).max(50),
   verificationCommands: z.array(z.string().min(1).max(1_000)).max(20).optional(),
+  implementationGuidance: z.array(z.string().max(2_000)).max(30).optional(),
+  forbiddenPaths: z.array(z.string().max(500)).max(50).optional(),
   maxIterations: z.number().int().min(1).max(20).optional(),
   workingDirectory: z.string().max(2_000).optional(),
 });
 
 export type DelegateImplementationInput = z.infer<typeof DelegateImplementationInputSchema>;
 
+export type EscalationReason =
+  | "requirements_ambiguous"
+  | "architecture_decision_required"
+  | "scope_too_large"
+  | "missing_context"
+  | "unsafe_change_required"
+  | "repeated_failure";
+
+export type TaskReason =
+  | "completed"
+  | "invalid_task"
+  | "ambiguous_task"
+  | "unsupported_repository_state"
+  | "worker_error"
+  | "verification_failed"
+  | "timed_out"
+  | "iteration_limit"
+  | "requirements_ambiguous"
+  | "architecture_decision_required"
+  | "scope_too_large"
+  | "missing_context"
+  | "unsafe_change_required"
+  | "repeated_failure"
+  | "policy_violation"
+  | "cleanup_failed";
+
 export interface ImplementationResult {
-  status: "completed" | "partial" | "failed" | "rejected";
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent";
+  reason: TaskReason;
   summary: string;
+  warnings: string[];
   inspectedFiles: string[];
   changedFiles: string[];
   commandsRun: Array<{
@@ -44,8 +70,6 @@ export interface ImplementationResult {
     modelLoadDurationMs?: number;
     evaluationDurationMs?: number;
   };
-  // Path to human-readable task log for this run
   taskLogPath?: string;
-  // Short ID for use with get_task_log
   taskId?: string;
 }

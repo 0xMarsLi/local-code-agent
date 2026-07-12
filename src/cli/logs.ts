@@ -28,7 +28,7 @@ export async function runLogs(opts: { tail?: number; follow?: boolean }): Promis
       process.stdout.write("\nRecent tasks:\n");
       for (const s of summaries) {
         const date = new Date(s.ts).toISOString().slice(0, 16).replace("T", " ");
-        const status = s.status === "completed" ? "✅" : s.status === "partial" ? "⚠️ " : "❌";
+        const status = s.status === "completed" ? "✅" : s.status === "timed_out" ? "⏱ " : s.status === "needs_cloud_agent" ? "⬆️ " : "❌";
         process.stdout.write(
           `  ${status} ${date}  [${s.taskId}]  ${s.task.slice(0, 60)}  (${s.iterations} iter, ${Math.round(s.durationMs / 1000)}s)\n`
         );

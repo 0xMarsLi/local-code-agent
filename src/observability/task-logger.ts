@@ -14,7 +14,9 @@ export type ToolEventKind =
   | "write_file"
   | "run_command"
   | "get_git_status"
-  | "get_git_diff";
+  | "get_git_diff"
+  | "finish_task"
+  | "escalate_task";
 
 export interface TaskStartEvent {
   type: "task_start";
@@ -60,7 +62,7 @@ export interface TaskEndEvent {
   type: "task_end";
   ts: number;
   taskId: string;
-  status: "completed" | "partial" | "failed" | "rejected";
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent";
   summary: string;
   iterations: number;
   durationMs: number;
@@ -85,7 +87,7 @@ export interface TaskSummary {
   taskId: string;
   repo: string;
   repoName: string;
-  status: "completed" | "partial" | "failed" | "rejected";
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent";
   task: string;
   iterations: number;
   durationMs: number;
@@ -253,6 +255,8 @@ const TOOL_ICON: Record<ToolEventKind, string> = {
   run_command: "⚙️ ",
   get_git_status: "🔀",
   get_git_diff: "🔀",
+  finish_task: "✅",
+  escalate_task: "⬆️ ",
 };
 
 function formatHumanLine(event: TaskEvent): string | null {
@@ -293,8 +297,9 @@ function formatHumanLine(event: TaskEvent): string | null {
     case "task_end": {
       const statusIcon =
         event.status === "completed" ? "✅" :
-        event.status === "partial" ? "⚠️ " :
-        event.status === "failed" ? "❌" : "🚫";
+        event.status === "timed_out" ? "⏱ " :
+        event.status === "needs_cloud_agent" ? "⬆️ " :
+        event.status === "failed" ? "❌" : "❌";
       const changed = event.filesChanged.length > 0
         ? `  changed: ${event.filesChanged.join(", ")}`
         : "";
@@ -329,6 +334,10 @@ function formatIterDetail(tool: ToolEventKind, detail: Record<string, unknown>):
     case "get_git_status":
     case "get_git_diff":
       return "";
+    case "finish_task":
+      return `${detail.summary ?? ""}`;
+    case "escalate_task":
+      return `${detail.reason ?? ""}  ${detail.summary ?? ""}`;
   }
 }
 

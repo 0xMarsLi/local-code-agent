@@ -5,8 +5,8 @@ import {
   type OllamaUsageMetrics,
 } from "../ollama/client.js";
 import { type PathPolicy } from "../security/path-policy.js";
-import { ChangeJournal } from "../repository/change-journal.js";
 import { type WorkerLimits } from "./limits.js";
+import { type EscalationReason } from "./session.js";
 import { listFiles } from "../tools/list-files.js";
 import { searchCode } from "../tools/search-code.js";
 import { readFile } from "../tools/read-file.js";
@@ -18,12 +18,17 @@ import { toolGetGitDiff } from "../tools/git-diff.js";
 import { logger } from "../observability/logger.js";
 import { type TaskLogger } from "../observability/task-logger.js";
 
+export type LoopTermination =
+  | { kind: "finish_requested"; summary: string; knownLimitations: string[] }
+  | { kind: "escalated"; reason: EscalationReason; summary: string; observations: string[] }
+  | { kind: "timed_out"; reason: "timed_out" | "iteration_limit" }
+  | { kind: "failed"; reason: "worker_error" | "invalid_tool_calls"; summary: string };
+
 export interface LoopContext {
   ollamaModel: string;
   repositoryRoot: string;
   policy: PathPolicy;
   limits: WorkerLimits;
-  journal: ChangeJournal;
   taskLogger?: TaskLogger;
 }
 
@@ -42,9 +47,7 @@ export interface LoopState {
   }>;
   aggregatedMetrics: OllamaUsageMetrics;
   startMs: number;
-  finalStatus?: "completed" | "partial" | "failed";
-  finalSummary?: string;
-  remainingIssues: string[];
+  termination?: LoopTermination;
 }
 
 const WORKER_TOOLS: OllamaTool[] = [
@@ -160,6 +163,47 @@ const WORKER_TOOLS: OllamaTool[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "finish_task",
+      description: "Signal that implementation is complete and all acceptance criteria are met.",
+      parameters: {
+        type: "object",
+        properties: {
+          summary: { type: "string", description: "What was done" },
+          knownLimitations: { type: "array", items: { type: "string" }, description: "Any known limitations or caveats" },
+        },
+        required: ["summary"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "escalate_task",
+      description: "Signal that this task cannot be safely completed within the given constraints and should be handled by the primary agent.",
+      parameters: {
+        type: "object",
+        properties: {
+          reason: {
+            type: "string",
+            enum: [
+              "requirements_ambiguous",
+              "architecture_decision_required",
+              "scope_too_large",
+              "missing_context",
+              "unsafe_change_required",
+              "repeated_failure",
+            ],
+          },
+          summary: { type: "string", description: "Explanation of why escalation is needed" },
+          observations: { type: "array", items: { type: "string" }, description: "Relevant observations from the attempt" },
+        },
+        required: ["reason", "summary"],
+      },
+    },
+  },
 ];
 
 export async function runWorkerLoop(
@@ -176,24 +220,20 @@ export async function runWorkerLoop(
     commandsRun: [],
     aggregatedMetrics: {},
     startMs: Date.now(),
-    remainingIssues: [],
   };
 
   while (true) {
     // Check limits
     if (state.iterations >= ctx.limits.maxIterations) {
-      state.finalStatus = "partial";
-      state.finalSummary = `Iteration limit (${ctx.limits.maxIterations}) reached.`;
+      state.termination = { kind: "timed_out", reason: "iteration_limit" };
       break;
     }
     if (Date.now() - state.startMs > ctx.limits.maxTaskDurationMs) {
-      state.finalStatus = "partial";
-      state.finalSummary = "Task duration limit reached.";
+      state.termination = { kind: "timed_out", reason: "timed_out" };
       break;
     }
     if (state.invalidToolCalls >= ctx.limits.maxInvalidToolCalls) {
-      state.finalStatus = "failed";
-      state.finalSummary = "Too many invalid tool calls.";
+      state.termination = { kind: "failed", reason: "invalid_tool_calls", summary: "Too many invalid tool calls." };
       break;
     }
 
@@ -208,8 +248,11 @@ export async function runWorkerLoop(
         tools: WORKER_TOOLS,
       });
     } catch (err) {
-      state.finalStatus = "failed";
-      state.finalSummary = `Ollama error: ${err instanceof Error ? err.message : String(err)}`;
+      state.termination = {
+        kind: "failed",
+        reason: "worker_error",
+        summary: err instanceof Error ? err.message : String(err),
+      };
       break;
     }
 
@@ -241,29 +284,18 @@ export async function runWorkerLoop(
 
     state.messages.push(response.message);
 
-    // Check for final JSON response
-    if (!response.message.tool_calls?.length && response.message.content) {
-      const final = tryParseFinalResponse(response.message.content);
-      if (final) {
-        state.finalStatus = final.status;
-        state.finalSummary = final.summary;
-        state.remainingIssues = final.remainingIssues ?? [];
-        break;
-      }
-    }
-
-    // Process tool calls
+    // No tool calls — prompt the model to use tools or signal completion
     if (!response.message.tool_calls?.length) {
       state.messages.push({
         role: "user",
-        content: "Continue implementing the task. Use tools to make progress or return the final JSON.",
+        content: "Use tools to make progress, or call finish_task when done, or call escalate_task if you cannot proceed.",
       });
       continue;
     }
 
+    // Process tool calls
     for (const toolCall of response.message.tool_calls) {
       const toolResult = await executeToolCall(toolCall.function.name, toolCall.function.arguments, ctx, state);
-      // Log tool response turn
       ctx.taskLogger?.emit({
         type: "model_turn",
         ts: Date.now(),
@@ -276,7 +308,10 @@ export async function runWorkerLoop(
         content: JSON.stringify(toolResult),
         tool_call_id: toolCall.id ?? toolCall.function.name,
       });
+      // finish_task or escalate_task signals loop termination
+      if (state.termination !== undefined) break;
     }
+    if (state.termination !== undefined) break;
   }
 
   return state;
@@ -337,8 +372,7 @@ async function executeToolCall(
       case "apply_patch": {
         const result = await applyPatch(
           { path: args.path as string, patch: args.patch as string },
-          ctx.policy,
-          ctx.journal
+          ctx.policy
         );
         state.changedFiles.add(args.path as string);
         ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "apply_patch",
@@ -352,8 +386,7 @@ async function executeToolCall(
       case "write_file": {
         await writeFile(
           { path: args.path as string, content: args.content as string },
-          ctx.policy,
-          ctx.journal
+          ctx.policy
         );
         state.changedFiles.add(args.path as string);
         ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "write_file",
@@ -396,6 +429,44 @@ async function executeToolCall(
         );
       }
 
+      case "finish_task": {
+        state.termination = {
+          kind: "finish_requested",
+          summary: args.summary as string,
+          knownLimitations: ((args.knownLimitations as string[] | undefined) ?? []).slice(0, 20),
+        };
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "finish_task",
+          detail: { summary: args.summary } });
+        return { acknowledged: true };
+      }
+
+      case "escalate_task": {
+        const validReasons = new Set([
+          "requirements_ambiguous",
+          "architecture_decision_required",
+          "scope_too_large",
+          "missing_context",
+          "unsafe_change_required",
+          "repeated_failure",
+        ]);
+        const reason = validReasons.has(args.reason as string)
+          ? (args.reason as EscalationReason)
+          : "requirements_ambiguous";
+        const rawObs = Array.isArray(args.observations) ? (args.observations as unknown[]) : [];
+        const observations = rawObs
+          .slice(0, 20)
+          .map((o) => String(o).slice(0, 2000));
+        state.termination = {
+          kind: "escalated",
+          reason,
+          summary: String(args.summary ?? "").slice(0, 2000),
+          observations,
+        };
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "escalate_task",
+          detail: { reason: args.reason, summary: args.summary } });
+        return { acknowledged: true };
+      }
+
       default: {
         state.invalidToolCalls++;
         return { error: `Unknown tool: ${name}` };
@@ -407,31 +478,4 @@ async function executeToolCall(
     logger.warn(`Tool ${name} error: ${msg}`);
     return { error: msg };
   }
-}
-
-function tryParseFinalResponse(content: string): {
-  status: "completed" | "partial" | "failed";
-  summary: string;
-  remainingIssues?: string[];
-} | null {
-  // Look for JSON block in the response
-  const jsonMatch = content.match(/\{[\s\S]*"status"[\s\S]*\}/);
-  if (!jsonMatch) return null;
-  try {
-    const obj = JSON.parse(jsonMatch[0]) as {
-      status?: string;
-      summary?: string;
-      remainingIssues?: string[];
-    };
-    if (obj.status === "completed" || obj.status === "partial" || obj.status === "failed") {
-      return {
-        status: obj.status,
-        summary: obj.summary ?? "",
-        remainingIssues: obj.remainingIssues ?? [],
-      };
-    }
-  } catch {
-    // Not valid JSON
-  }
-  return null;
 }

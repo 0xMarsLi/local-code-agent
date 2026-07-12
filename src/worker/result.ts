@@ -1,4 +1,4 @@
-import { type ImplementationResult } from "./session.js";
+import { type ImplementationResult, type TaskReason, type EscalationReason } from "./session.js";
 
 const MAX_DIFF_CHARS = 40_000;
 const MAX_COMMAND_SUMMARY = 4_000;
@@ -25,10 +25,12 @@ export function compactResult(result: ImplementationResult): ImplementationResul
   };
 }
 
-export function makeRejectedResult(reason: string): ImplementationResult {
+export function makeInvalidInputResult(reason: string): ImplementationResult {
   return {
-    status: "rejected",
+    status: "failed",
+    reason: "invalid_task",
     summary: reason,
+    warnings: [],
     inspectedFiles: [],
     changedFiles: [],
     commandsRun: [],
@@ -37,20 +39,42 @@ export function makeRejectedResult(reason: string): ImplementationResult {
     diff: "",
     diffTruncated: false,
     remainingIssues: [reason],
-    metrics: {
-      iterations: 0,
-      durationMs: 0,
-    },
+    metrics: { iterations: 0, durationMs: 0 },
+  };
+}
+
+export function makeNeedsCloudAgentResult(
+  escalationReason: EscalationReason,
+  summary: string
+): ImplementationResult {
+  return {
+    status: "needs_cloud_agent",
+    reason: escalationReason,
+    summary,
+    warnings: [],
+    inspectedFiles: [],
+    changedFiles: [],
+    commandsRun: [],
+    criteria: [],
+    testsPassed: null,
+    diff: "",
+    diffTruncated: false,
+    remainingIssues: [summary],
+    metrics: { iterations: 0, durationMs: 0 },
   };
 }
 
 export function makeFailedResult(
-  reason: string,
+  summary: string,
+  reason: TaskReason = "worker_error",
+  warnings: string[] = [],
   partial: Partial<ImplementationResult> = {}
 ): ImplementationResult {
   return {
     status: "failed",
-    summary: reason,
+    reason,
+    summary,
+    warnings,
     inspectedFiles: [],
     changedFiles: [],
     commandsRun: [],
@@ -58,7 +82,7 @@ export function makeFailedResult(
     testsPassed: null,
     diff: "",
     diffTruncated: false,
-    remainingIssues: [reason],
+    remainingIssues: [summary],
     metrics: { iterations: 0, durationMs: 0 },
     ...partial,
   };

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { execa } from "execa";
 import { assertPathAllowed, type PathPolicy } from "../security/path-policy.js";
-import { ChangeJournal } from "../repository/change-journal.js";
+import { type ChangeJournal } from "../repository/change-journal.js";
 
 export interface ApplyPatchParams {
   path: string;
@@ -21,12 +21,12 @@ export interface ApplyPatchResult {
 export async function applyPatch(
   params: ApplyPatchParams,
   policy: PathPolicy,
-  journal: ChangeJournal
+  journal?: ChangeJournal
 ): Promise<ApplyPatchResult> {
   await assertPathAllowed(params.path, policy);
 
   const abs = join(policy.repositoryRoot, params.path);
-  await journal.record(abs);
+  await journal?.record(abs);
 
   const originalContent = await readFile(abs, "utf-8").catch(() => "");
   const beforeHash = hash(originalContent);

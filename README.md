@@ -1,41 +1,89 @@
-# Local Code Agent
+# Local SLM Agent
 
-An MCP server that delegates bounded coding tasks to on-device models, saving cloud tokens on the loops that need them most.
+[English](README.md) · [繁體中文](README.zh-TW.md)
 
+An MCP server that delegates clearly scoped implementation tasks to a local small language model.
+
+Because asking a cloud model to find files, patch code, run tests, read the errors, and try again gets expensive surprisingly fast.
+
+```text
+Claude Code / Codex
+        │
+        │ objective + scope + acceptance criteria
+        ▼
+ Local SLM Agent
+ read → search → plan → patch → test → iterate
+        │
+        │ diff + verification results
+        ▼
+ primary agent reviews
 ```
-AI agent  ──── delegate_implementation ────►  local model
-               (MCP)                          read → patch → test → repeat
-          ◄──────────── diff + evidence ───────────
-```
 
-Your AI agent (Claude Code, Codex, Cursor, or any MCP client) stays in charge of planning and review. The local model handles the implementation loop — reading files, applying patches, running tests, iterating — entirely on your machine.
+Your primary coding agent stays responsible for requirements, architecture, and review. The local worker figures out how to implement it, runs inside a temporary Git worktree, and returns a diff with verification results.
+
+It is not a replacement for Claude Code or Codex.
+
+It is the local worker they can hand the boring parts to.
+
+---
+
+## What it can handle
+
+- Implement a function following an existing pattern
+- Add unit tests
+- Fix a clear type error
+- Add validation
+- Modify DTOs, schemas, or mappers
+- Small API migrations
+- Add logging or metrics
+- Fix lint errors
+- Simple bug fixes with clear expected behavior
+
+What it should not handle:
+
+- "Look at this repo and tell me what's wrong"
+- "Fix the login flow"
+- "Refactor this module"
+- Architecture decisions
+- Debugging without a clear root cause
+- Security-sensitive changes without a concrete plan
+- Tasks that span multiple repositories
+
+The simple test:
+
+> Does it have a clear objective, defined scope, verifiable acceptance criteria, and a way to check results? If yes, it's a good fit.
 
 ---
 
 ## Quick start
 
-**Requirements:** macOS Apple Silicon · Node 20+ · [Ollama](https://ollama.com)
+**Requirements:** macOS Apple Silicon · Node 20+ · Git · ripgrep · [Ollama](https://ollama.com)
 
 ```bash
 npm install -g local-slm-agent
-local-slm-agent init     # download model, register MCP, install delegation instructions
-local-slm-agent doctor   # verify setup
+local-slm-agent init    # check Ollama, recommend and download model, register MCP
+local-slm-agent doctor  # verify setup
 ```
 
-After `init`, your AI agent delegates implementation tasks automatically.
+`init` will check Ollama, recommend a model for your hardware, pull it, register the MCP server, and run a basic smoke test.
+
+After setup, supported coding agents can delegate implementation tasks via MCP. Whether they actually do depends on their instructions — and how cooperative the model is feeling.
 
 ---
 
-## How delegation works
+## How it works
 
-1. Agent calls `delegate_implementation` with a task, plan, and acceptance criteria
-2. Local worker loop runs on-device using 8 tools:
-   `read_file` · `search_code` · `list_files` · `apply_patch` · `write_file` · `run_command` · `get_git_status` · `get_git_diff`
-3. Iterates until criteria are met or the iteration limit is reached
-4. Returns a compact diff, command output, and task log path
-5. Agent reviews and commits
+1. Primary agent calls `delegate_implementation`
+2. A temporary Git worktree is created from HEAD. Only tracked and untracked-non-ignored files (via `git ls-files -co --exclude-standard`) are copied — node_modules and other gitignored directories are excluded. The same file set is snapshotted as an immutable baseline.
+3. Worker runs inside the isolated worktree: reads files, searches code, plans, patches, runs tests, iterates
+4. Worker calls `finish_task` when criteria are met, or `escalate_task` if it cannot safely proceed
+5. Supervisor validates all changed paths (compared against the baseline using directory tree comparison) against `allowedPaths`, `forbiddenPaths`, and sensitive file rules
+6. Supervisor re-runs `verificationCommands` independently in the worktree, then validates changed paths again
+7. Returns diff, verification results, and task log path
+8. Temporary worktree is cleaned up regardless of outcome
+9. Primary agent reviews the diff and decides whether to apply
 
-Nothing leaves your machine during the worker loop.
+The worker never touches your active working tree. The diff is determined by comparing the baseline snapshot to the final workspace state — not by git status or worker self-report.
 
 ---
 
@@ -45,26 +93,65 @@ Nothing leaves your machine during the worker loop.
 
 ```typescript
 delegate_implementation({
-  task: string,
-  plan: string[],
+  objective: string,
   acceptanceCriteria: string[],
-  verificationCommands?: string[],  // e.g. ["npm test", "npx tsc --noEmit"]
-  allowedPaths?: string[],
+  allowedPaths: string[],
+  verificationCommands: string[],
+  implementationGuidance?: string[],
   maxIterations?: number,           // default: 8
   workingDirectory?: string,
 })
 ```
 
-### `get_task_log`
+**Example:**
 
-Fetch logs from a past task when the diff was truncated or tests failed.
+```typescript
+delegate_implementation({
+  objective:
+    "When a refresh token is expired, the refresh endpoint should return UnauthorizedError instead of creating a new session",
+
+  acceptanceCriteria: [
+    "Expired refresh token returns UnauthorizedError",
+    "Valid refresh token still creates a session",
+    "Public response shape is unchanged",
+    "Corresponding tests added"
+  ],
+
+  allowedPaths: [
+    "src/auth/**",
+    "tests/auth/**"
+  ],
+
+  verificationCommands: [
+    "npm test -- auth"
+  ],
+
+  implementationGuidance: [
+    "Reuse the existing token expiry helper",
+    "Do not add a dependency"
+  ]
+})
+```
+
+**Result statuses:**
+
+| Status | Meaning |
+|--------|---------|
+| `completed` | All acceptance criteria verified |
+| `failed` | Worker encountered an unrecoverable error |
+| `timed_out` | Iteration or time limit reached |
+| `needs_cloud_agent` | Task requires architecture decisions, missing context, or is outside safe scope |
+
+### `get_task_log`
 
 ```typescript
 get_task_log({
-  section: "summary" | "commands" | "diff" | "timeline" | "all",
-  taskId?: string,  // omit for most recent task
+  taskId?: string,
+  section?: "summary" | "commands" | "diff" | "timeline" | "all"
 })
 ```
+
+Usually not needed — normal results come directly from `delegate_implementation`. Use this when the diff was truncated, tests failed unexpectedly, or you want to see exactly what the model did.
 
 ---
 
@@ -115,13 +202,36 @@ Stored per-repository under `~/.local-slm-agent/logs/`:
 
 ---
 
-## Security
+## Safety
 
-- Worker cannot access files outside the repository root
-- Sensitive files (`.env`, private keys) blocked by default
-- Only test/lint/build commands allowed; shell metacharacters rejected
-- No network access from worker commands
-- All file changes tracked and rolled back on error
+- Each task runs inside a temporary Git worktree, isolated from your working tree
+- Workspace copy uses `git ls-files` — node_modules and gitignored directories are never copied
+- Changed files are detected by comparing the baseline snapshot to the final workspace state (directory tree comparison — handles spaces, unicode, and special characters correctly)
+- All changed paths are validated against `allowedPaths`, `forbiddenPaths`, and sensitive file rules before and after verification commands run. Verification commands that write outside allowed paths or create sensitive files also cause `policy_violation`.
+- `.env`, private keys, credentials, and other sensitive files are blocked by default
+- Only permitted test, lint, and build commands can run — no shell metacharacters, no network
+- Iteration, timeout, and changed-file limits enforced
+- Supervisor re-runs `verificationCommands` independently in the workspace after the worker finishes
+- Worktree is cleaned up in a `finally` block — cleanup always runs regardless of failure, timeout, or panic. Cleanup failure adds a warning but does not change the primary status.
+- Policy violations (outside `allowedPaths`, forbidden paths, sensitive files, traversal) result in `policy_violation` failure before any diff is returned
+
+**Known limitations:** Symlinks are excluded from the sandbox inventory and diff — the worker cannot create or modify symlinks. Executable-bit-only changes are not detected (content identity is used for comparison). These are intentional MVP scope decisions.
+
+Local model inference runs through the configured Ollama endpoint. If you are using a local Ollama instance, the worker loop stays on your machine. Your primary coding agent (Claude Code, Codex, etc.) may still send task inputs and results to their own providers.
+
+---
+
+## What this is not
+
+Local SLM Agent is not trying to become another full coding agent.
+
+No chat interface, no IDE, no browser, no multi-agent orchestration. It does one thing:
+
+> Accept a clearly defined implementation task, execute it locally, return a patch and test results.
+
+Cloud models keep doing what they're good at. Routine implementation work stays on your machine.
+
+Because tokens are expensive.
 
 ---
 

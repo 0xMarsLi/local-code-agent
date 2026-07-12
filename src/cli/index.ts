@@ -14,7 +14,7 @@ const program = new Command();
 
 program
   .name("local-slm-agent")
-  .description("A local implementation agent for Claude Code, Codex, and other MCP clients.")
+  .description("Delegate tasks to local small language models via MCP.")
   .version("0.1.0");
 
 program
