@@ -17,12 +17,14 @@ import { toolGetGitStatus } from "../tools/git-status.js";
 import { toolGetGitDiff } from "../tools/git-diff.js";
 import { logger } from "../observability/logger.js";
 import { type TaskLogger } from "../observability/task-logger.js";
+import { throwIfAborted, isTaskCancelledError } from "./cancellation.js";
 
 export type LoopTermination =
   | { kind: "finish_requested"; summary: string; knownLimitations: string[] }
   | { kind: "escalated"; reason: EscalationReason; summary: string; observations: string[] }
   | { kind: "timed_out"; reason: "timed_out" | "iteration_limit" }
-  | { kind: "failed"; reason: "worker_error" | "invalid_tool_calls"; summary: string };
+  | { kind: "failed"; reason: "worker_error" | "invalid_tool_calls"; summary: string }
+  | { kind: "cancelled" };
 
 export interface LoopContext {
   ollamaModel: string;
@@ -30,6 +32,7 @@ export interface LoopContext {
   policy: PathPolicy;
   limits: WorkerLimits;
   taskLogger?: TaskLogger;
+  signal?: AbortSignal;
 }
 
 export interface LoopState {
@@ -223,6 +226,12 @@ export async function runWorkerLoop(
   };
 
   while (true) {
+    // Check cancellation at iteration start
+    if (ctx.signal?.aborted) {
+      state.termination = { kind: "cancelled" };
+      break;
+    }
+
     // Check limits
     if (state.iterations >= ctx.limits.maxIterations) {
       state.termination = { kind: "timed_out", reason: "iteration_limit" };
@@ -240,19 +249,33 @@ export async function runWorkerLoop(
     state.iterations++;
     logger.debug(`Worker iteration ${state.iterations}`);
 
+    // Check cancellation before Ollama call
+    throwIfAborted(ctx.signal);
+
     let response;
     try {
       response = await client.chat({
         model: ctx.ollamaModel,
         messages: state.messages,
         tools: WORKER_TOOLS,
+        signal: ctx.signal,
       });
     } catch (err) {
+      if (isTaskCancelledError(err)) {
+        state.termination = { kind: "cancelled" };
+        break;
+      }
       state.termination = {
         kind: "failed",
         reason: "worker_error",
         summary: err instanceof Error ? err.message : String(err),
       };
+      break;
+    }
+
+    // Check cancellation after Ollama response
+    if (ctx.signal?.aborted) {
+      state.termination = { kind: "cancelled" };
       break;
     }
 
@@ -295,7 +318,23 @@ export async function runWorkerLoop(
 
     // Process tool calls
     for (const toolCall of response.message.tool_calls) {
-      const toolResult = await executeToolCall(toolCall.function.name, toolCall.function.arguments, ctx, state);
+      // Check cancellation before each tool call
+      if (ctx.signal?.aborted) {
+        state.termination = { kind: "cancelled" };
+        break;
+      }
+
+      let toolResult: unknown;
+      try {
+        toolResult = await executeToolCall(toolCall.function.name, toolCall.function.arguments, ctx, state);
+      } catch (err) {
+        if (isTaskCancelledError(err)) {
+          state.termination = { kind: "cancelled" };
+          break;
+        }
+        throw err;
+      }
+
       ctx.taskLogger?.emit({
         type: "model_turn",
         ts: Date.now(),
@@ -400,7 +439,8 @@ async function executeToolCall(
         const result = await runCommand(
           { command: args.command as string, timeoutMs: args.timeout_ms as number | undefined },
           ctx.repositoryRoot,
-          ctx.limits.maxCommandDurationMs
+          ctx.limits.maxCommandDurationMs,
+          ctx.signal
         );
         const output = (result.stdout + "\n" + result.stderr).trim();
         state.commandsRun.push({

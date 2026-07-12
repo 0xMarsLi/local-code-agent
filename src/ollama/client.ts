@@ -1,4 +1,5 @@
 import { logger } from "../observability/logger.js";
+import { TaskCancelledError } from "../worker/cancellation.js";
 
 export interface OllamaChatMessage {
   role: "system" | "user" | "assistant" | "tool";
@@ -96,6 +97,7 @@ export class OllamaClient {
     messages: OllamaChatMessage[];
     tools?: OllamaTool[];
     options?: Record<string, unknown>;
+    signal?: AbortSignal;
   }): Promise<{ message: OllamaChatMessage; metrics: OllamaUsageMetrics }> {
     const body = {
       model: params.model,
@@ -107,11 +109,24 @@ export class OllamaClient {
 
     logger.debug(`Ollama chat: model=${params.model} messages=${params.messages.length}`);
 
-    const res = await fetch(`${this.baseUrl}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: params.signal,
+      });
+    } catch (err) {
+      // DOMException name "AbortError" is what fetch throws when aborted
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        throw new TaskCancelledError();
+      }
+      throw err;
+    }
 
     if (!res.ok) {
       const text = await res.text();

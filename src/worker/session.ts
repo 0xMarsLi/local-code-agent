@@ -37,10 +37,11 @@ export type TaskReason =
   | "unsafe_change_required"
   | "repeated_failure"
   | "policy_violation"
-  | "cleanup_failed";
+  | "cleanup_failed"
+  | "cancelled";
 
 export interface ImplementationResult {
-  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent";
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent" | "cancelled";
   reason: TaskReason;
   summary: string;
   warnings: string[];

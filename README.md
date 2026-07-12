@@ -214,6 +214,9 @@ Stored per-repository under `~/.local-slm-agent/logs/`:
 - Supervisor re-runs `verificationCommands` independently in the workspace after the worker finishes
 - Worktree is cleaned up in a `finally` block — cleanup always runs regardless of failure, timeout, or panic. Cleanup failure adds a warning but does not change the primary status.
 - Policy violations (outside `allowedPaths`, forbidden paths, sensitive files, traversal) result in `policy_violation` failure before any diff is returned
+- MCP client cancellation stops the local task: the Ollama request is aborted, running subprocesses are terminated (SIGTERM, then SIGKILL after a grace period), and the workspace is cleaned up
+- SIGINT/SIGTERM to the server process triggers graceful shutdown: active tasks are aborted, the workspace cleanup runs, and new tasks are rejected before the server closes
+- SIGKILL or machine crash cannot run cleanup immediately. On next startup or `doctor`, any stale managed workspaces (identifiable by metadata files and a dead owning PID older than 10 minutes) are automatically recovered
 
 **Known limitations:** Symlinks are excluded from the sandbox inventory and diff — the worker cannot create or modify symlinks. Executable-bit-only changes are not detected (content identity is used for comparison). These are intentional MVP scope decisions.
 

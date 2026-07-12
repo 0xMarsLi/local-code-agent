@@ -62,7 +62,7 @@ export interface TaskEndEvent {
   type: "task_end";
   ts: number;
   taskId: string;
-  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent";
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent" | "cancelled";
   summary: string;
   iterations: number;
   durationMs: number;
@@ -87,7 +87,7 @@ export interface TaskSummary {
   taskId: string;
   repo: string;
   repoName: string;
-  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent";
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent" | "cancelled";
   task: string;
   iterations: number;
   durationMs: number;
@@ -299,6 +299,7 @@ function formatHumanLine(event: TaskEvent): string | null {
         event.status === "completed" ? "✅" :
         event.status === "timed_out" ? "⏱ " :
         event.status === "needs_cloud_agent" ? "⬆️ " :
+        event.status === "cancelled" ? "🚫" :
         event.status === "failed" ? "❌" : "❌";
       const changed = event.filesChanged.length > 0
         ? `  changed: ${event.filesChanged.join(", ")}`

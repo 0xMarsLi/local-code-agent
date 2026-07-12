@@ -9,8 +9,39 @@ import {
 } from "./tools/get-task-log.js";
 import { MCP_SERVER_INSTRUCTIONS } from "./instructions.js";
 import { logger } from "../observability/logger.js";
+import { activeTaskRegistry } from "../worker/active-tasks.js";
+import { recoverStaleWorkspaces } from "../repository/stale-recovery.js";
+
+const STARTUP_RECOVERY_TIMEOUT_MS = 30_000;
+
+/**
+ * Runs pre-startup initialization: stale workspace recovery.
+ * Called once before the server begins accepting tasks.
+ * Never throws — failures are logged as warnings.
+ */
+export async function initializeServerEnvironment(): Promise<void> {
+  try {
+    const recovery = await Promise.race([
+      recoverStaleWorkspaces(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Stale recovery timed out")), STARTUP_RECOVERY_TIMEOUT_MS)
+      ),
+    ]);
+    for (const warning of recovery.warnings) {
+      logger.warn(`Stale workspace recovery: ${warning}`);
+    }
+    if (recovery.recovered.length > 0) {
+      logger.info(`Recovered ${recovery.recovered.length} stale workspace(s)`);
+    }
+  } catch (err) {
+    logger.warn(`Stale workspace recovery failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
 
 export async function startMcpServer(): Promise<void> {
+  // Recover any stale workspaces before accepting tasks
+  await initializeServerEnvironment();
+
   const server = new McpServer(
     {
       name: "local-slm-agent",
@@ -25,9 +56,9 @@ export async function startMcpServer(): Promise<void> {
     TOOL_NAME,
     TOOL_DESCRIPTION,
     TOOL_INPUT_SCHEMA.shape,
-    async (input) => {
+    async (input, extra) => {
       try {
-        const result = await handleDelegateImplementation(input);
+        const result = await handleDelegateImplementation(input, extra.signal);
         return {
           content: [{ type: "text", text: result }],
         };
@@ -91,4 +122,27 @@ export async function startMcpServer(): Promise<void> {
 
   // Restore after connect to allow intended usage patterns
   console.log = originalLog;
+
+  // Graceful shutdown on SIGINT / SIGTERM
+  const shutdownController = new AbortController();
+
+  const handleShutdown = () => {
+    if (shutdownController.signal.aborted) return;
+    logger.info("Shutdown signal received — draining active tasks");
+    shutdownController.abort();
+    activeTaskRegistry.stopAccepting();
+    activeTaskRegistry.abortAll();
+
+    // Wait up to 10 seconds for active tasks to finish, then close transport
+    const deadline = Date.now() + 10_000;
+    const poll = setInterval(() => {
+      if (activeTaskRegistry.getActive() === null || Date.now() >= deadline) {
+        clearInterval(poll);
+        transport.close().catch(() => undefined);
+      }
+    }, 200);
+  };
+
+  process.once("SIGINT", handleShutdown);
+  process.once("SIGTERM", handleShutdown);
 }

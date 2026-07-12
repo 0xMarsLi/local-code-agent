@@ -10,7 +10,8 @@ export const TOOL_DESCRIPTION = `Delegate a clearly scoped implementation task t
 export const TOOL_INPUT_SCHEMA = DelegateImplementationInputSchema;
 
 export async function handleDelegateImplementation(
-  rawInput: unknown
+  rawInput: unknown,
+  signal?: AbortSignal
 ): Promise<string> {
   const parseResult = DelegateImplementationInputSchema.safeParse(rawInput);
 
@@ -35,6 +36,6 @@ export async function handleDelegateImplementation(
   const config = await loadConfig();
   logger.info(`Delegating task: ${parseResult.data.objective.slice(0, 100)}`);
 
-  const result = await runDelegate(parseResult.data, config);
+  const result = await runDelegate(parseResult.data, config, { signal });
   return JSON.stringify(result, null, 2);
 }

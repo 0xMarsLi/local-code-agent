@@ -9,6 +9,7 @@ import {
   verifyClaudeMcpRegistration,
 } from "../integrations/claude-code.js";
 import { verifyCodexMcpRegistration } from "../integrations/codex.js";
+import { recoverStaleWorkspaces } from "../repository/stale-recovery.js";
 
 type CheckStatus = "PASS" | "WARN" | "FAIL" | "SKIP";
 
@@ -146,6 +147,31 @@ export async function runDoctor(): Promise<void> {
       name: "Codex MCP registration",
       status: registered ? "PASS" : "WARN",
       detail: registered ? "local-code-agent registered" : "not registered — run integration add codex",
+    });
+  }
+
+  // Stale workspace recovery
+  try {
+    const recovery = await recoverStaleWorkspaces();
+    if (recovery.recovered.length > 0) {
+      checks.push({
+        name: "Stale workspace cleanup",
+        status: "PASS",
+        detail: `Recovered ${recovery.recovered.length} stale workspace(s)`,
+      });
+    } else if (recovery.warnings.length > 0) {
+      checks.push({
+        name: "Stale workspace cleanup",
+        status: "WARN",
+        detail: recovery.warnings.slice(0, 3).join("; "),
+      });
+    }
+    // No stale workspaces found — skip printing this check to reduce noise
+  } catch (err) {
+    checks.push({
+      name: "Stale workspace cleanup",
+      status: "WARN",
+      detail: err instanceof Error ? err.message : String(err),
     });
   }
 

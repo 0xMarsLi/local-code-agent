@@ -233,6 +233,9 @@ local-slm-agent integration add codex    # 註冊至 Codex
 * Supervisor 在 worker 完成後於 workspace 中獨立重新執行 `verificationCommands`
 * Cleanup 在 `finally` block 中執行——無論失敗、timeout 或例外，一律清理。Cleanup 失敗只加入 warning，不改變主要 status。
 * Policy violation（超出 `allowedPaths`、forbidden path、sensitive file、traversal）會在回傳 diff 前以 `policy_violation` 結束任務
+* MCP client 取消任務時，本地 task 也會停止：Ollama request 被中止，執行中的 subprocess 被終止（SIGTERM，grace period 後升級為 SIGKILL），workspace 被清理
+* Server process 收到 SIGINT/SIGTERM 時進行 graceful shutdown：active task 被中止、workspace cleanup 執行、server 關閉前拒絕新 task
+* SIGKILL 或機器當機無法即時執行 cleanup。下次啟動或執行 `doctor` 時，會自動回收有 metadata 且 owner PID 已不存在超過 10 分鐘的 stale managed workspace
 
 **已知限制：** Symlink 被排除在 sandbox inventory 和 diff 之外——worker 無法建立或修改 symlink。Executable-bit-only change 不會被偵測（比較使用內容本身）。這些是刻意的 MVP 範圍決定。
 

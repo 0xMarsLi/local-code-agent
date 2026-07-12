@@ -64,6 +64,27 @@ export function makeNeedsCloudAgentResult(
   };
 }
 
+export function makeCancelledResult(
+  partial: Partial<ImplementationResult> = {}
+): ImplementationResult {
+  return {
+    status: "cancelled",
+    reason: "cancelled",
+    summary: "Task was cancelled.",
+    warnings: [],
+    inspectedFiles: [],
+    changedFiles: [],
+    commandsRun: [],
+    criteria: [],
+    testsPassed: null,
+    diff: "",
+    diffTruncated: false,
+    remainingIssues: [],
+    metrics: { iterations: 0, durationMs: 0 },
+    ...partial,
+  };
+}
+
 export function makeFailedResult(
   summary: string,
   reason: TaskReason = "worker_error",

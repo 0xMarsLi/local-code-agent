@@ -2,6 +2,7 @@ import { mkdtemp, rm, mkdir, copyFile, lstat, readdir, unlink } from "node:fs/pr
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { execa } from "execa";
+import { writeWorkspaceMetadata } from "./stale-recovery.js";
 
 export interface TaskWorkspace {
   sourceRepositoryRoot: string;
@@ -78,6 +79,17 @@ export async function createTaskWorkspace(opts: {
       // Already absent or unremovable — proceed
     }
   }
+
+  // Write metadata so stale recovery can identify and clean up this workspace
+  // if the process is killed before cleanup runs.
+  await writeWorkspaceMetadata(tmpBase, {
+    version: 1,
+    taskId,
+    sourceRepositoryRoot: repositoryRoot,
+    workspaceRoot,
+    createdAt: new Date().toISOString(),
+    ownerPid: process.pid,
+  }).catch(() => undefined); // non-fatal if write fails
 
   return {
     sourceRepositoryRoot: repositoryRoot,

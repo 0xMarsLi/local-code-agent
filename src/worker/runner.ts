@@ -1,7 +1,7 @@
 import { OllamaClient } from "../ollama/client.js";
 import { type Config } from "../config/schema.js";
 import { type DelegateImplementationInput, type ImplementationResult } from "./session.js";
-import { makeFailedResult, makeNeedsCloudAgentResult, compactResult } from "./result.js";
+import { makeFailedResult, makeNeedsCloudAgentResult, makeCancelledResult, compactResult } from "./result.js";
 import { buildLimits } from "./limits.js";
 import { runWorkerLoop } from "./loop.js";
 import { buildPathPolicy } from "../repository/policy.js";
@@ -17,6 +17,8 @@ import { patchSystemPrompt as qwenPatch } from "./prompts/qwen.js";
 import { logger } from "../observability/logger.js";
 import { TaskLogger } from "../observability/task-logger.js";
 import { runCommand } from "../tools/run-command.js";
+import { throwIfAborted, isTaskCancelledError } from "./cancellation.js";
+import { activeTaskRegistry } from "./active-tasks.js";
 import { basename } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -28,8 +30,13 @@ function isAmbiguousTask(input: DelegateImplementationInput): boolean {
 
 export async function runDelegate(
   input: DelegateImplementationInput,
-  config: Config
+  config: Config,
+  options?: { signal?: AbortSignal }
 ): Promise<ImplementationResult> {
+  const signal = options?.signal;
+  // Check for cancellation before doing any work
+  throwIfAborted(signal);
+
   // Validate task is not architecture/ambiguous work
   if (isAmbiguousTask(input)) {
     return makeFailedResult(
@@ -97,6 +104,14 @@ export async function runDelegate(
     return makeFailedResult("Ollama service is not available.", "worker_error");
   }
 
+  // Check if the registry accepts new tasks (graceful shutdown check)
+  if (!activeTaskRegistry.isAccepting()) {
+    return makeCancelledResult({
+      summary: "Server is shutting down and is not accepting new tasks.",
+      metrics: { iterations: 0, durationMs: 0 },
+    });
+  }
+
   const startMs = Date.now();
   const taskId = randomUUID().slice(0, 8);
   const repoName = basename(repoRoot);
@@ -114,6 +129,9 @@ export async function runDelegate(
     repoRoot,
   });
 
+  // Check cancellation before creating workspace
+  throwIfAborted(signal);
+
   // Create isolated task workspace
   let workspace: TaskWorkspace | null = null;
   try {
@@ -123,6 +141,34 @@ export async function runDelegate(
       `Failed to create task workspace: ${err instanceof Error ? err.message : String(err)}`,
       "worker_error"
     );
+  }
+
+  // Check cancellation after workspace creation
+  throwIfAborted(signal);
+
+  // Register task in the active task registry
+  const controller = signal
+    ? // If the caller provided a signal, wire it to our own controller so abortAll() also works
+      (() => {
+        const ac = new AbortController();
+        signal.addEventListener("abort", () => ac.abort(), { once: true });
+        return ac;
+      })()
+    : new AbortController();
+
+  const taskSignal = signal ?? controller.signal;
+
+  const registered = activeTaskRegistry.tryRegister({
+    taskId,
+    controller,
+    startedAt: startMs,
+    workspacePath: workspace.workspaceRoot,
+  });
+
+  if (!registered) {
+    // Clean up the workspace we already created before returning
+    await workspace.cleanup().catch(() => undefined);
+    return makeFailedResult("Local worker is busy with another task.", "worker_error");
   }
 
   // result holds the final return value. The finally block appends cleanup warnings
@@ -141,19 +187,40 @@ export async function runDelegate(
       taskId,
       repoRoot,
       repoName,
-      startMs
+      startMs,
+      taskSignal
     );
     return result;
   } catch (err) {
+    if (isTaskCancelledError(err)) {
+      // Try to get a partial diff
+      let diffResult = { diff: "", changedFiles: [] as string[], truncated: false };
+      try {
+        diffResult = await workspace.workerDiff();
+      } catch {
+        // diff unavailable
+      }
+      result = makeCancelledResult({
+        diff: diffResult.diff,
+        diffTruncated: diffResult.truncated,
+        changedFiles: diffResult.changedFiles,
+        metrics: { iterations: 0, durationMs: Date.now() - startMs },
+        taskId,
+      });
+      return result;
+    }
     result = makeFailedResult(
       `Worker loop error: ${err instanceof Error ? err.message : String(err)}`,
       "worker_error"
     );
     return result;
   } finally {
-    const cleanupResult = await workspace.cleanup();
-    if (!cleanupResult.ok && cleanupResult.warning && result) {
-      result.warnings.push(cleanupResult.warning);
+    activeTaskRegistry.unregister(taskId);
+    if (workspace) {
+      const cleanupResult = await workspace.cleanup();
+      if (!cleanupResult.ok && cleanupResult.warning && result) {
+        result.warnings.push(cleanupResult.warning);
+      }
     }
   }
 }
@@ -169,7 +236,8 @@ async function runDelegateWithWorkspace(
   taskId: string,
   repoRoot: string,
   repoName: string,
-  startMs: number
+  startMs: number,
+  signal?: AbortSignal
 ): Promise<ImplementationResult> {
   const policy = buildPathPolicy(
     workspace.workspaceRoot,
@@ -184,6 +252,7 @@ async function runDelegateWithWorkspace(
     policy,
     limits,
     taskLogger,
+    signal,
   });
 
   const termination = loopState.termination;
@@ -197,6 +266,31 @@ async function runDelegateWithWorkspace(
       await taskLogger.writeDiff(diffResult.diff);
     } catch {
       // diff unavailable — use empty
+    }
+
+    if (termination?.kind === "cancelled") {
+      emitTaskEnd(taskLogger, taskId, "cancelled", "Task was cancelled.", loopState, durationMs, null);
+      await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, "cancelled", input.objective, loopState, durationMs, null);
+
+      return compactResult(makeCancelledResult({
+        inspectedFiles: Array.from(loopState.inspectedFiles),
+        changedFiles: diffResult.changedFiles,
+        commandsRun: loopState.commandsRun,
+        diff: diffResult.diff,
+        diffTruncated: diffResult.truncated,
+        metrics: {
+          iterations: loopState.iterations,
+          durationMs,
+          localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
+        },
+        taskLogPath: taskLogger.getLastTaskLogPath(),
+        taskId,
+        criteria: input.acceptanceCriteria.map((criterion) => ({
+          criterion,
+          status: "not_verified" as const,
+        })),
+      }));
     }
 
     if (termination?.kind === "escalated") {
@@ -510,7 +604,7 @@ async function runDelegateWithWorkspace(
 function emitTaskEnd(
   taskLogger: TaskLogger,
   taskId: string,
-  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent",
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent" | "cancelled",
   summary: string,
   loopState: { iterations: number; inspectedFiles: Set<string>; commandsRun: unknown[]; aggregatedMetrics: { promptTokens?: number; completionTokens?: number } },
   durationMs: number,
@@ -539,7 +633,7 @@ async function flushTaskLogger(
   taskId: string,
   repoRoot: string,
   repoName: string,
-  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent",
+  status: "completed" | "failed" | "timed_out" | "needs_cloud_agent" | "cancelled",
   objective: string,
   loopState: { iterations: number; commandsRun: unknown[]; aggregatedMetrics: { promptTokens?: number; completionTokens?: number } },
   durationMs: number,
