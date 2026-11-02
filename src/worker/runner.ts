@@ -303,8 +303,8 @@ async function runDelegateWithWorkspace(
     }
 
     if (termination?.kind === "cancelled") {
-      emitTaskEnd(taskLogger, taskId, "cancelled", "Task was cancelled.", loopState, durationMs, null);
-      await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, "cancelled", input.objective, loopState, durationMs, null);
+      emitTaskEnd(taskLogger, taskId, "cancelled", "Task was cancelled.", loopState, durationMs, null, diffResult.changedFiles);
+      await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, "cancelled", input.objective, loopState, durationMs, null, diffResult.changedFiles);
 
       return compactResult(makeCancelledResult({
         inspectedFiles: Array.from(loopState.inspectedFiles),
@@ -371,8 +371,8 @@ async function runDelegateWithWorkspace(
 
     const failedStatus: "failed" | "timed_out" = !termination || termination.kind === "failed" ? "failed" : "timed_out";
 
-    emitTaskEnd(taskLogger, taskId, failedStatus, terminationSummary, loopState, durationMs, null);
-    await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, failedStatus, input.objective, loopState, durationMs, null);
+    emitTaskEnd(taskLogger, taskId, failedStatus, terminationSummary, loopState, durationMs, null, diffResult.changedFiles);
+    await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, failedStatus, input.objective, loopState, durationMs, null, diffResult.changedFiles);
 
     return compactResult({
       status: failedStatus,
@@ -607,8 +607,8 @@ async function runDelegateWithWorkspace(
         ? loopState.commandsRun.every((c) => c.exitCode === 0)
         : null;
 
-  emitTaskEnd(taskLogger, taskId, finalStatus, summary, loopState, durationMs, testsPassed);
-  await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, finalStatus, input.objective, loopState, durationMs, testsPassed);
+  emitTaskEnd(taskLogger, taskId, finalStatus, summary, loopState, durationMs, testsPassed, diffResult.changedFiles);
+  await flushTaskLogger(taskLogger, startMs, taskId, repoRoot, repoName, finalStatus, input.objective, loopState, durationMs, testsPassed, diffResult.changedFiles);
 
   return compactResult({
     status: finalStatus,
@@ -642,7 +642,8 @@ function emitTaskEnd(
   summary: string,
   loopState: { iterations: number; inspectedFiles: Set<string>; commandsRun: unknown[]; aggregatedMetrics: { promptTokens?: number; completionTokens?: number } },
   durationMs: number,
-  testsPassed: boolean | null
+  testsPassed: boolean | null,
+  changedFiles: string[]
 ): void {
   taskLogger.emit({
     type: "task_end",
@@ -652,7 +653,7 @@ function emitTaskEnd(
     summary,
     iterations: loopState.iterations,
     durationMs,
-    filesChanged: [],
+    filesChanged: changedFiles,
     filesInspected: Array.from(loopState.inspectedFiles),
     commandsRun: loopState.commandsRun.length,
     testsPassed,
@@ -671,7 +672,8 @@ async function flushTaskLogger(
   objective: string,
   loopState: { iterations: number; commandsRun: unknown[]; aggregatedMetrics: { promptTokens?: number; completionTokens?: number } },
   durationMs: number,
-  testsPassed: boolean | null
+  testsPassed: boolean | null,
+  changedFiles: string[]
 ): Promise<void> {
   await taskLogger.flush({
     ts: startMs,
@@ -682,7 +684,7 @@ async function flushTaskLogger(
     task: objective.slice(0, 200),
     iterations: loopState.iterations,
     durationMs,
-    filesChanged: 0,
+    filesChanged: changedFiles.length,
     commandsRun: loopState.commandsRun.length,
     testsPassed,
     promptTokens: loopState.aggregatedMetrics.promptTokens,
