@@ -230,6 +230,8 @@ local-slm-agent integration add codex    # 註冊至 Codex
 * `.env`、private key 和 credentials 預設封鎖
 * 只有允許的 test、lint、build command 可以執行，不透過 shell 執行任意指令，不允許網路存取
 * Iteration、timeout 和 changed-file 數量限制
+* 對話維持在 context window 內：任務以 system message 送出（Ollama 截斷時一定保留），大檔案以整行為界分段回傳並附 `nextStartLine`，prompt 接近預算時把較早的工具結果換成短的提示。仍然放不下時以 `scope_too_large` escalate，而不是帶著被截斷的 prompt 繼續做
+* Memory guard 的 context 上限（記憶體不足時的 8K / 16K）每次都以 `num_ctx` 送出，實際生效
 * Supervisor 在 worker 完成後於 workspace 中獨立重新執行 `verificationCommands`
 * Cleanup 在 `finally` block 中執行——無論失敗、timeout 或例外，一律清理。Cleanup 失敗只加入 warning，不改變主要 status。
 * Policy violation（超出 `allowedPaths`、forbidden path、sensitive file、traversal）會在回傳 diff 前以 `policy_violation` 結束任務

@@ -37,7 +37,7 @@ export interface WorkerRuntimeDeps {
    * Production: checks Ollama availability + memory guard.
    * Fake: always returns true.
    */
-  checkRuntimeReadiness(): Promise<{ ready: boolean; reason?: string }>;
+  checkRuntimeReadiness(): Promise<{ ready: boolean; reason?: string; contextWindow?: number }>;
 }
 
 function isAmbiguousTask(input: DelegateImplementationInput): boolean {
@@ -73,7 +73,9 @@ export function makeProductionDeps(config: Config): WorkerRuntimeDeps {
       if (!(await client.isAvailable())) {
         return { ready: false, reason: "Ollama service is not available." };
       }
-      return { ready: true };
+      // The guard may cap the window (8K / 16K) when memory is tight; hand the cap to the loop
+      // so it is sent as num_ctx and the context budget is sized to it.
+      return { ready: true, contextWindow: guard.contextWindow ?? config.model.contextWindow };
     },
   };
 }
@@ -222,6 +224,7 @@ export async function runDelegate(
       repoRoot,
       repoName,
       startMs,
+      readiness.contextWindow ?? config.model.contextWindow,
       taskSignal
     );
     return result;
@@ -271,6 +274,7 @@ async function runDelegateWithWorkspace(
   repoRoot: string,
   repoName: string,
   startMs: number,
+  contextWindow: number,
   signal?: AbortSignal
 ): Promise<ImplementationResult> {
   const policy = buildPathPolicy(
@@ -287,6 +291,7 @@ async function runDelegateWithWorkspace(
     limits,
     taskLogger,
     signal,
+    contextWindow,
   });
 
   const termination = loopState.termination;

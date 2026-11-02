@@ -18,6 +18,7 @@ import { toolGetGitDiff } from "../tools/git-diff.js";
 import { logger } from "../observability/logger.js";
 import { type TaskLogger } from "../observability/task-logger.js";
 import { throwIfAborted, isTaskCancelledError } from "./cancellation.js";
+import { ContextBudget, fitToolResult } from "./context-budget.js";
 
 export type LoopTermination =
   | { kind: "finish_requested"; summary: string; knownLimitations: string[] }
@@ -33,6 +34,10 @@ export interface LoopContext {
   limits: WorkerLimits;
   taskLogger?: TaskLogger;
   signal?: AbortSignal;
+  /** Effective context window (tokens). Sent to Ollama as num_ctx and used for the budget. */
+  contextWindow: number;
+  /** Set by runWorkerLoop; tools read the per-call output cap from it. */
+  budget?: ContextBudget;
 }
 
 export interface LoopState {
@@ -88,7 +93,7 @@ const WORKER_TOOLS: OllamaTool[] = [
     type: "function",
     function: {
       name: "read_file",
-      description: "Read a file's content. Supports line range.",
+      description: "Read a file's content. Large files are returned in chunks: use start_line/end_line, or the returned nextStartLine to continue.",
       parameters: {
         type: "object",
         properties: {
@@ -214,8 +219,13 @@ export async function runWorkerLoop(
   systemPrompt: string,
   ctx: LoopContext
 ): Promise<LoopState> {
+  // role "system": when the prompt still overflows, Ollama always keeps system messages and
+  // truncates the oldest conversation turns instead. As a "user" turn the objective, criteria
+  // and allowed paths were the first thing it dropped.
+  const budget = new ContextBudget(ctx.contextWindow, WORKER_TOOLS);
+  ctx.budget = budget;
   const state: LoopState = {
-    messages: [{ role: "user", content: systemPrompt }],
+    messages: [{ role: "system", content: systemPrompt }],
     iterations: 0,
     invalidToolCalls: 0,
     inspectedFiles: new Set(),
@@ -249,6 +259,23 @@ export async function runWorkerLoop(
     state.iterations++;
     logger.debug(`Worker iteration ${state.iterations}`);
 
+    // Keep the prompt inside the window ourselves instead of relying on silent truncation.
+    if (budget.needsCompaction(state.messages)) {
+      const c = budget.compact(state.messages);
+      ctx.taskLogger?.emit({ type: "context_compacted", ts: Date.now(), iteration: state.iterations,
+        elided: c.elided, beforeTokens: c.beforeTokens, afterTokens: c.afterTokens, budgetTokens: budget.promptBudget });
+      logger.debug(`Context compacted: elided ${c.elided} tool results, ~${c.beforeTokens} → ~${c.afterTokens} tokens`);
+    }
+    if (!budget.fits(state.messages)) {
+      state.termination = {
+        kind: "escalated",
+        reason: "scope_too_large",
+        summary: `The conversation no longer fits the ${ctx.contextWindow}-token context window, even after removing earlier tool output.`,
+        observations: [`Estimated prompt ~${budget.estimate(state.messages)} tokens, budget ${budget.promptBudget}.`],
+      };
+      break;
+    }
+
     // Check cancellation before Ollama call
     throwIfAborted(ctx.signal);
 
@@ -258,6 +285,9 @@ export async function runWorkerLoop(
         model: ctx.ollamaModel,
         messages: state.messages,
         tools: WORKER_TOOLS,
+        // Per-request num_ctx makes the memory guard's cap (8K/16K) actually take effect;
+        // the Modelfile value alone would ignore it.
+        options: { num_ctx: ctx.contextWindow },
         signal: ctx.signal,
       });
     } catch (err) {
@@ -335,16 +365,17 @@ export async function runWorkerLoop(
         throw err;
       }
 
+      const toolContent = fitToolResult(JSON.stringify(toolResult), budget.maxToolOutputChars());
       ctx.taskLogger?.emit({
         type: "model_turn",
         ts: Date.now(),
         iteration: state.iterations,
         role: "tool",
-        content: JSON.stringify(toolResult),
+        content: toolContent,
       });
       state.messages.push({
         role: "tool",
-        content: JSON.stringify(toolResult),
+        content: toolContent,
         tool_call_id: toolCall.id ?? toolCall.function.name,
       });
       // finish_task or escalate_task signals loop termination
@@ -398,14 +429,23 @@ async function executeToolCall(
             path: args.path as string,
             startLine: args.start_line as number | undefined,
             endLine: args.end_line as number | undefined,
+            // Leave room for the JSON envelope inside the per-call cap.
+            maxChars: ctx.budget ? ctx.budget.maxToolOutputChars() - 500 : undefined,
           },
           ctx.policy
         );
         state.inspectedFiles.add(args.path as string);
         ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "read_file",
-          detail: { path: args.path, startLine: args.start_line, endLine: args.end_line,
-            totalLines: result.totalLines, bytes: result.content.length } });
-        return { content: result.content, truncated: result.truncated, totalLines: result.totalLines };
+          detail: { path: args.path, startLine: result.startLine, endLine: result.endLine,
+            totalLines: result.totalLines, bytes: result.content.length, truncated: result.truncated } });
+        return {
+          content: result.content,
+          lines: `${result.startLine}-${result.endLine} of ${result.totalLines}`,
+          truncated: result.truncated,
+          ...(result.nextStartLine
+            ? { nextStartLine: result.nextStartLine, note: `Output limit reached. Call read_file again with start_line=${result.nextStartLine} to continue.` }
+            : {}),
+        };
       }
 
       case "apply_patch": {

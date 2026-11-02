@@ -53,6 +53,7 @@ describe("pending Ollama request cancellation", () => {
         repositoryRoot: "/tmp/fake",
         policy: NOOP_POLICY as never,
         limits: NOOP_LIMITS,
+        contextWindow: 32768,
         signal: controller.signal,
       }
     );
@@ -85,6 +86,7 @@ describe("pending Ollama request cancellation", () => {
         repositoryRoot: "/tmp/fake",
         policy: NOOP_POLICY as never,
         limits: NOOP_LIMITS,
+        contextWindow: 32768,
         signal: controller.signal,
       }
     );

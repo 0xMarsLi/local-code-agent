@@ -211,6 +211,8 @@ Stored per-repository under `~/.local-slm-agent/logs/`:
 - `.env`, private keys, credentials, and other sensitive files are blocked by default
 - Only permitted test, lint, and build commands can run — no shell metacharacters, no network
 - Iteration, timeout, and changed-file limits enforced
+- The conversation is kept inside the context window: the task is sent as a system message (Ollama never truncates those), large files are returned in line-aligned chunks with a `nextStartLine`, and older tool results are replaced by short stubs when the prompt nears the budget. If it still cannot fit, the task escalates with `scope_too_large` instead of continuing with a truncated prompt
+- The memory guard's context cap (8K / 16K on low headroom) is sent as `num_ctx` on every request, so it actually applies
 - Supervisor re-runs `verificationCommands` independently in the workspace after the worker finishes
 - Worktree is cleaned up in a `finally` block — cleanup always runs regardless of failure, timeout, or panic. Cleanup failure adds a warning but does not change the primary status.
 - Policy violations (outside `allowedPaths`, forbidden paths, sensitive files, traversal) result in `policy_violation` failure before any diff is returned

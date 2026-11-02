@@ -58,6 +58,17 @@ export interface ModelTurnEvent {
   toolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
 }
 
+export interface ContextCompactedEvent {
+  type: "context_compacted";
+  ts: number;
+  iteration: number;
+  /** Tool results replaced by stubs in this pass. */
+  elided: number;
+  beforeTokens: number;
+  afterTokens: number;
+  budgetTokens: number;
+}
+
 export interface TaskEndEvent {
   type: "task_end";
   ts: number;
@@ -79,6 +90,7 @@ export type TaskEvent =
   | IterationEvent
   | CommandResultEvent
   | ModelTurnEvent
+  | ContextCompactedEvent
   | TaskEndEvent;
 
 // Summary stored in tasks.jsonl — one line per completed task
@@ -293,6 +305,9 @@ function formatHumanLine(event: TaskEvent): string | null {
     case "model_turn":
       // Model dialogue — not shown in human log (stored in task file)
       return null;
+
+    case "context_compacted":
+      return `[${ts(event)}] ✂  iter ${event.iteration}  context  elided ${event.elided} earlier tool results  (~${event.beforeTokens} → ~${event.afterTokens} / ${event.budgetTokens} tokens)`;
 
     case "task_end": {
       const statusIcon =
