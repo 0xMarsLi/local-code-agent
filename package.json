@@ -18,6 +18,8 @@
     "dev": "tsc --watch",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:integration": "vitest run tests/integration",
+    "test:ollama": "LOCAL_SLM_AGENT_OLLAMA_E2E=1 vitest run tests/e2e",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
