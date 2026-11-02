@@ -32,14 +32,28 @@ export async function assertPathAllowed(
   requestedPath: string,
   policy: PathPolicy
 ): Promise<string> {
+  // Resolve the repository root first so any symlinks (e.g. /var → /private/var on macOS)
+  // are followed consistently before constructing the absolute path for the requested file.
+  const repoReal = await canonicalize(policy.repositoryRoot);
+
+  // Build the absolute path relative to the real (symlink-resolved) repository root.
+  // This ensures that for new files (which realpath cannot resolve), the path is
+  // already under repoReal and the containment check below is consistent.
   const abs = isAbsolute(requestedPath)
     ? requestedPath
-    : resolve(policy.repositoryRoot, requestedPath);
+    : resolve(repoReal, requestedPath);
 
-  const canonical = await canonicalize(abs);
+  // For existing paths, follow symlinks to detect symlink escapes.
+  // For new paths, abs is already canonical relative to repoReal.
+  let canonical: string;
+  try {
+    canonical = await realpath(abs);
+  } catch {
+    // File does not exist yet — abs is already anchored to repoReal, so use it directly.
+    canonical = abs;
+  }
 
   // Must be inside repository root
-  const repoReal = await canonicalize(policy.repositoryRoot);
   const rel = relative(repoReal, canonical);
   if (rel.startsWith("..") || isAbsolute(rel)) {
     throw new PathPolicyError(`Path escapes repository root`, requestedPath);

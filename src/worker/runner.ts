@@ -22,16 +22,66 @@ import { activeTaskRegistry } from "./active-tasks.js";
 import { basename } from "node:path";
 import { randomUUID } from "node:crypto";
 
+/**
+ * Injectable runtime dependencies for runDelegate.
+ *
+ * Production callers use the default (real Ollama + real hardware check).
+ * Tests and the dogfood script inject fake values to exercise the full
+ * workspace/policy/tool path without requiring a live Ollama instance.
+ */
+export interface WorkerRuntimeDeps {
+  /** Ollama-compatible client for model inference. */
+  client: OllamaClient;
+  /**
+   * Returns true when the runtime is ready to accept a task.
+   * Production: checks Ollama availability + memory guard.
+   * Fake: always returns true.
+   */
+  checkRuntimeReadiness(): Promise<{ ready: boolean; reason?: string }>;
+}
+
 function isAmbiguousTask(input: DelegateImplementationInput): boolean {
   const lowered = input.objective.toLowerCase();
   const ambiguousKeywords = ["redesign", "rearchitect", "scalable architecture", "best way to", "decide how to"];
   return ambiguousKeywords.some((k) => lowered.includes(k));
 }
 
+/**
+ * Builds the production WorkerRuntimeDeps for a given config.
+ * Performs real Ollama availability + hardware memory guard checks.
+ */
+export function makeProductionDeps(config: Config): WorkerRuntimeDeps {
+  const client = new OllamaClient(config.runtime.baseUrl);
+  return {
+    client,
+    async checkRuntimeReadiness() {
+      const loadedModels = await client.getLoadedModels().catch(() => []);
+      const loadedModelBytes = loadedModels.reduce((sum, m) => sum + m.sizeVramBytes, 0);
+
+      const guard = evaluateMemoryGuard({
+        configuredContext: config.model.contextWindow,
+        loadedModelBytes,
+        archFamily: MODEL_REGISTRY[config.model.id]?.ollamaModel.startsWith("ornith") ? "qwen35" : undefined,
+      });
+
+      if (guard.action === "refuse") {
+        return { ready: false, reason: `Insufficient memory: ${guard.warning}` };
+      }
+      if (guard.warning) {
+        logger.warn(guard.warning);
+      }
+      if (!(await client.isAvailable())) {
+        return { ready: false, reason: "Ollama service is not available." };
+      }
+      return { ready: true };
+    },
+  };
+}
+
 export async function runDelegate(
   input: DelegateImplementationInput,
   config: Config,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; deps?: WorkerRuntimeDeps }
 ): Promise<ImplementationResult> {
   const signal = options?.signal;
   // Check for cancellation before doing any work
@@ -45,25 +95,13 @@ export async function runDelegate(
     );
   }
 
-  // Query Ollama for currently loaded models to get accurate memory pressure
-  const client = new OllamaClient(config.runtime.baseUrl);
-  const loadedModels = await client.getLoadedModels().catch(() => []);
-  const loadedModelBytes = loadedModels.reduce((sum, m) => sum + m.sizeVramBytes, 0);
+  const deps = options?.deps ?? makeProductionDeps(config);
+  const client = deps.client;
 
-  const guard = evaluateMemoryGuard({
-    configuredContext: config.model.contextWindow,
-    loadedModelBytes,
-    archFamily: MODEL_REGISTRY[config.model.id]?.ollamaModel.startsWith("ornith") ? "qwen35" : undefined,
-  });
-
-  if (guard.action === "refuse") {
-    return makeFailedResult(`Insufficient memory: ${guard.warning}`, "worker_error");
+  const readiness = await deps.checkRuntimeReadiness();
+  if (!readiness.ready) {
+    return makeFailedResult(readiness.reason ?? "Runtime not available.", "worker_error");
   }
-  if (guard.warning) {
-    logger.warn(guard.warning);
-  }
-  const _contextWindow = guard.contextWindow ?? config.model.contextWindow;
-  void _contextWindow;
 
   // Resolve repository root
   let repoRoot: string;
@@ -98,10 +136,6 @@ export async function runDelegate(
     systemPrompt = ornithPatch(systemPrompt);
   } else if (modelEntry?.ollamaModel.startsWith("qwen")) {
     systemPrompt = qwenPatch(systemPrompt);
-  }
-
-  if (!(await client.isAvailable())) {
-    return makeFailedResult("Ollama service is not available.", "worker_error");
   }
 
   // Check if the registry accepts new tasks (graceful shutdown check)

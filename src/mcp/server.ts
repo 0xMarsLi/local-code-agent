@@ -12,6 +12,66 @@ import { logger } from "../observability/logger.js";
 import { activeTaskRegistry } from "../worker/active-tasks.js";
 import { recoverStaleWorkspaces } from "../repository/stale-recovery.js";
 
+/**
+ * Registers all MCP tools on the provided server instance.
+ * Used by both the production server and in-process integration tests
+ * to ensure tests exercise the same tool names, schemas, and result encoding.
+ */
+export function registerMcpTools(server: McpServer): void {
+  server.tool(
+    TOOL_NAME,
+    TOOL_DESCRIPTION,
+    TOOL_INPUT_SCHEMA.shape,
+    async (input, extra) => {
+      try {
+        const result = await handleDelegateImplementation(input, extra.signal);
+        return { content: [{ type: "text" as const, text: result }] };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.error("MCP tool handler error", err);
+        return {
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify({
+              status: "failed",
+              summary: `Internal error: ${msg}`,
+              inspectedFiles: [],
+              changedFiles: [],
+              commandsRun: [],
+              criteria: [],
+              testsPassed: null,
+              diff: "",
+              diffTruncated: false,
+              remainingIssues: [msg],
+              metrics: { iterations: 0, durationMs: 0 },
+            }),
+          }],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  server.tool(
+    GET_TASK_LOG_TOOL_NAME,
+    GET_TASK_LOG_TOOL_DESCRIPTION,
+    GET_TASK_LOG_INPUT_SCHEMA.shape,
+    async (input) => {
+      try {
+        const result = await handleGetTaskLog(input);
+        return { content: [{ type: "text" as const, text: result }] };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.error("get_task_log handler error", err);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ error: msg }) }],
+          isError: true,
+        };
+      }
+    }
+  );
+}
+
 const STARTUP_RECOVERY_TIMEOUT_MS = 30_000;
 
 /**
@@ -52,62 +112,7 @@ export async function startMcpServer(): Promise<void> {
     }
   );
 
-  server.tool(
-    TOOL_NAME,
-    TOOL_DESCRIPTION,
-    TOOL_INPUT_SCHEMA.shape,
-    async (input, extra) => {
-      try {
-        const result = await handleDelegateImplementation(input, extra.signal);
-        return {
-          content: [{ type: "text", text: result }],
-        };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error("MCP tool handler error", err);
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                status: "failed",
-                summary: `Internal error: ${msg}`,
-                inspectedFiles: [],
-                changedFiles: [],
-                commandsRun: [],
-                criteria: [],
-                testsPassed: null,
-                diff: "",
-                diffTruncated: false,
-                remainingIssues: [msg],
-                metrics: { iterations: 0, durationMs: 0 },
-              }),
-            },
-          ],
-          isError: true,
-        };
-      }
-    }
-  );
-
-  server.tool(
-    GET_TASK_LOG_TOOL_NAME,
-    GET_TASK_LOG_TOOL_DESCRIPTION,
-    GET_TASK_LOG_INPUT_SCHEMA.shape,
-    async (input) => {
-      try {
-        const result = await handleGetTaskLog(input);
-        return { content: [{ type: "text", text: result }] };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error("get_task_log handler error", err);
-        return {
-          content: [{ type: "text", text: JSON.stringify({ error: msg }) }],
-          isError: true,
-        };
-      }
-    }
-  );
+  registerMcpTools(server);
 
   const transport = new StdioServerTransport();
 

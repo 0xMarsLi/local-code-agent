@@ -80,9 +80,16 @@ async function grepFallback(
   dir: string,
   repoRoot: string
 ): Promise<SearchMatch[]> {
+  // Each --include must be a separate flag; comma-separated values are not valid.
+  // The `--` separator ensures a query starting with `-` is not parsed as a flag.
   const { stdout } = await execa(
     "grep",
-    ["-r", "-n", "--include=*.ts,*.js,*.py,*.go,*.rs,*.java", "--", query, dir],
+    [
+      "-r", "-n",
+      "--include=*.ts", "--include=*.js", "--include=*.py",
+      "--include=*.go", "--include=*.rs", "--include=*.java",
+      "--", query, dir,
+    ],
     { reject: false }
   );
 
