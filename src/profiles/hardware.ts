@@ -134,9 +134,13 @@ export function evaluateMemoryGuard(input: MemoryGuardInput): MemoryGuardResult 
   // Safety buffer: max(4 GB, 20% of total) — from community research
   const safetyBufferGb = Math.max(4, totalGb * 0.2);
 
-  // Headroom = available memory - KV cache we're about to allocate - safety buffer
-  // Model weights are already counted in "available" being reduced (they're loaded)
-  // so we only subtract KV cache and buffer from remaining available
+  // Headroom = available memory - KV cache we're about to allocate - safety buffer.
+  // Weights of a model that is not loaded yet are deliberately not subtracted: the buffer
+  // covers them. "available" (free + inactive + purgeable + speculative) excludes memory
+  // macOS can still reclaim by compressing other apps, so counting weights on top of the
+  // buffer double-counts. Measured on a 24 GB M-series Mac (2026-11): 8.0 GB available,
+  // cold ornith:9b at 16K → task completed in 52 s, ~3.5 GB left, swap +0.17 GB.
+  // Subtracting the 5.6 GB of weights as well would have refused that run.
   const headroomGb = availableGb - kvCacheGb - safetyBufferGb;
 
   const base = { totalGb, availableGb, loadedModelGb, kvCacheGb, headroomGb };
