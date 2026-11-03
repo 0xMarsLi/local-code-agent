@@ -209,7 +209,9 @@ Stored per-repository under `~/.local-slm-agent/logs/`:
 - Changed files are detected by comparing the baseline snapshot to the final workspace state (directory tree comparison — handles spaces, unicode, and special characters correctly)
 - All changed paths are validated against `allowedPaths`, `forbiddenPaths`, and sensitive file rules before and after verification commands run. Verification commands that write outside allowed paths or create sensitive files also cause `policy_violation`.
 - `.env`, private keys, credentials, and other sensitive files are blocked by default
-- Only permitted test, lint, and build commands can run — no shell metacharacters, no network
+- Only permitted test, lint, and build commands can run: no shell metacharacters, no `npx`, and no arguments that point outside the workspace (`--output=/…`, `-o /…`, `../`)
+- Every command (worker and supervisor) runs under the macOS sandbox (Seatbelt, via `sandbox-exec`). This is the real boundary, because running tests means running code the model wrote. File writes are limited to the workspace, temp dirs, and dependency caches. Network is denied except loopback (test servers still work), and unix sockets (Docker, SSH agent) are denied. Set `security.allowNetworkCommands: true` if your tests need the network. `doctor` checks that the sandbox works
+- Installed dependencies (`node_modules`, `.venv`) are symlinked from your repo into the workspace, so `npm test` can find them. They are never copied, never part of the diff, and not writable from inside the sandbox
 - Iteration, timeout, and changed-file limits enforced
 - The conversation is kept inside the context window: the task is sent as a system message (Ollama never truncates those), large files are returned in line-aligned chunks with a `nextStartLine`, and older tool results are replaced by short stubs when the prompt nears the budget. If it still cannot fit, the task escalates with `scope_too_large` instead of continuing with a truncated prompt
 - The memory guard's context cap (8K / 16K on low headroom) is sent as `num_ctx` on every request, so it actually applies

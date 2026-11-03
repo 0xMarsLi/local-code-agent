@@ -24,6 +24,8 @@ export const ConfigSchema = z.object({
     denySensitiveFiles: z.boolean().default(true),
     allowNetworkCommands: z.boolean().default(false),
     allowGitWriteCommands: z.boolean().default(false),
+    /** Run commands under the OS sandbox (macOS Seatbelt). "off" only for debugging. */
+    sandbox: z.enum(["auto", "off"]).default("auto"),
   }),
   integrations: z.object({
     claude: z.boolean().default(false),
@@ -57,6 +59,7 @@ export const DEFAULT_CONFIG: Config = {
     denySensitiveFiles: true,
     allowNetworkCommands: false,
     allowGitWriteCommands: false,
+    sandbox: "auto",
   },
   integrations: {
     claude: false,

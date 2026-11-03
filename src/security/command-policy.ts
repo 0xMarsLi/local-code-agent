@@ -1,5 +1,7 @@
+import { isAbsolute, relative, resolve } from "node:path";
+
 const DENIED_EXECUTABLES = new Set([
-  "sudo", "su", "rm", "git", "npm", "pnpm", "yarn", "curl", "wget",
+  "sudo", "su", "rm", "git", "npm", "npx", "pnpm", "yarn", "curl", "wget",
   "ssh", "scp", "rsync", "brew", "apt", "apt-get", "docker",
   "kubectl", "terraform",
 ]);
@@ -32,7 +34,26 @@ export interface CommandPolicyResult {
   reason?: string;
 }
 
-export function validateCommand(args: string[]): CommandPolicyResult {
+/**
+ * Reject arguments that point outside the workspace: absolute paths elsewhere and `..`
+ * escapes, including the `--flag=/path` form. Ordinary flags write files
+ * (`git diff --output=…`, `eslint -o …`, `tsc --outDir …`) and `node ../x.js` runs code
+ * from outside. The OS sandbox enforces this too; this check fails fast with a clear reason.
+ */
+function pathEscape(args: string[], workspaceRoot: string): string | null {
+  for (const a of args.slice(1)) {
+    const value = a.startsWith("-") && a.includes("=") ? a.slice(a.indexOf("=") + 1) : a;
+    if (!value || value.startsWith("-")) continue;
+    const looksLikePath = isAbsolute(value) || value.startsWith("~") || value.split(/[\\/]/).includes("..");
+    if (!looksLikePath) continue;
+    if (value.startsWith("~")) return a;
+    const rel = relative(workspaceRoot, resolve(workspaceRoot, value));
+    if (rel.startsWith("..") || isAbsolute(rel)) return a;
+  }
+  return null;
+}
+
+export function validateCommand(args: string[], opts: { workspaceRoot?: string } = {}): CommandPolicyResult {
   if (args.length === 0) return { allowed: false, reason: "Empty command" };
 
   const exe = args[0];
@@ -41,6 +62,11 @@ export function validateCommand(args: string[]): CommandPolicyResult {
   const joined = args.join(" ");
   if (/[|;&$`<>(){}[\]\\!]/.test(joined)) {
     return { allowed: false, reason: "Shell metacharacters are not permitted" };
+  }
+
+  if (opts.workspaceRoot) {
+    const bad = pathEscape(args, opts.workspaceRoot);
+    if (bad) return { allowed: false, reason: `Argument points outside the workspace: ${bad}` };
   }
 
   // Git — only safe read-only subcommands
@@ -53,7 +79,11 @@ export function validateCommand(args: string[]): CommandPolicyResult {
   }
 
   // Package managers
-  if (exe === "npm" || exe === "npx") {
+  if (exe === "npx") {
+    return { allowed: false, reason: "npx is not permitted (it can download and run packages); use npm run <script>" };
+  }
+
+  if (exe === "npm") {
     const sub = args[1];
     if (!sub || !ALLOWED_NPM_SUBCOMMANDS.has(sub)) {
       return { allowed: false, reason: `npm ${sub ?? ""} is not permitted` };

@@ -30,6 +30,7 @@ export function makeTestConfig(overrides: Partial<Config> = {}): Config {
       denySensitiveFiles: true,
       allowNetworkCommands: false,
       allowGitWriteCommands: false,
+      sandbox: "auto",
     },
     integrations: {
       claude: false,

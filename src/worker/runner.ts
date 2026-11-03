@@ -4,6 +4,7 @@ import { type DelegateImplementationInput, type ImplementationResult } from "./s
 import { makeFailedResult, makeNeedsCloudAgentResult, makeCancelledResult, compactResult } from "./result.js";
 import { buildLimits } from "./limits.js";
 import { runWorkerLoop } from "./loop.js";
+import { dependencyCacheDirs, sandboxAvailable, type SandboxOptions } from "../security/sandbox.js";
 import { buildPathPolicy } from "../repository/policy.js";
 import { resolveRepositoryRoot } from "../repository/root.js";
 import { repositoryPreflight } from "../repository/preflight.js";
@@ -284,6 +285,19 @@ async function runDelegateWithWorkspace(
     config.security.denySensitiveFiles
   );
 
+  // Every command (worker and supervisor) runs under the OS sandbox: writes confined to the
+  // workspace, temp dirs and dependency caches; no network unless allowNetworkCommands.
+  let sandbox: SandboxOptions | undefined;
+  if (config.security.sandbox !== "off" && sandboxAvailable()) {
+    sandbox = {
+      workspaceRoot: workspace.workspaceRoot,
+      writable: dependencyCacheDirs(workspace.linkedDependencies),
+      allowNetwork: config.security.allowNetworkCommands,
+    };
+  } else if (config.security.sandbox !== "off") {
+    logger.warn("OS sandbox (sandbox-exec) not available: commands run without kernel-level isolation.");
+  }
+
   const loopState = await runWorkerLoop(client, systemPrompt, {
     ollamaModel: config.model.ollamaModel,
     repositoryRoot: workspace.workspaceRoot,
@@ -292,6 +306,7 @@ async function runDelegateWithWorkspace(
     taskLogger,
     signal,
     contextWindow,
+    sandbox,
   });
 
   const termination = loopState.termination;
@@ -487,7 +502,9 @@ async function runDelegateWithWorkspace(
       const cmdResult = await runCommand(
         { command: cmd, timeoutMs: limits.maxCommandDurationMs },
         workspace.workspaceRoot,
-        limits.maxCommandDurationMs
+        limits.maxCommandDurationMs,
+        undefined,
+        sandbox
       );
       const output = (cmdResult.stdout + "\n" + cmdResult.stderr).trim();
       verificationCommandsRun.push({

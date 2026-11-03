@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, writeFile, mkdir, symlink, stat, unlink } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir, symlink, stat, unlink, lstat, realpath, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execa } from "execa";
@@ -50,7 +50,7 @@ describe("workspace baseline correctness", () => {
     }
   });
 
-  it("does not copy node_modules into workspace", async () => {
+  it("links node_modules instead of copying it, and keeps it out of the baseline and diff", async () => {
     await mkdir(join(sourceRepo, "node_modules", "some-pkg"), { recursive: true });
     await writeFile(join(sourceRepo, "node_modules", "some-pkg", "index.js"), "module.exports={}");
     await writeFile(join(sourceRepo, ".gitignore"), "node_modules/\n");
@@ -59,11 +59,31 @@ describe("workspace baseline correctness", () => {
 
     const ws = await createTaskWorkspace({ repositoryRoot: sourceRepo, taskId: "b003" });
     try {
-      await expect(stat(join(ws.workspaceRoot, "node_modules"))).rejects.toThrow();
+      // A symlink, so test runners resolve installed packages without copying them.
+      expect((await lstat(join(ws.workspaceRoot, "node_modules"))).isSymbolicLink()).toBe(true);
+      expect(await realpath(join(ws.workspaceRoot, "node_modules"))).toBe(await realpath(join(sourceRepo, "node_modules")));
+      expect(ws.linkedDependencies).toHaveLength(1);
       await expect(stat(join(ws.baselineSnapshotDir, "node_modules"))).rejects.toThrow();
+      const diff = await ws.workerDiff();
+      expect(diff.changedFiles).toHaveLength(0);
+      expect(diff.diff).toBe("");
     } finally {
       await ws.cleanup();
     }
+  });
+
+  it("cleanup removes the link but never the source repo's installed dependencies", async () => {
+    await mkdir(join(sourceRepo, "node_modules", "dep"), { recursive: true });
+    await writeFile(join(sourceRepo, "node_modules", "dep", "index.js"), "module.exports=1");
+    await writeFile(join(sourceRepo, ".gitignore"), "node_modules/\n");
+    await execa("git", ["add", ".gitignore"], { cwd: sourceRepo });
+    await execa("git", ["commit", "-m", "add gitignore"], { cwd: sourceRepo });
+
+    const ws = await createTaskWorkspace({ repositoryRoot: sourceRepo, taskId: "b003c" });
+    const r = await ws.cleanup();
+    expect(r.ok).toBe(true);
+    await expect(stat(ws.workspaceRoot)).rejects.toThrow();
+    expect(await readFile(join(sourceRepo, "node_modules", "dep", "index.js"), "utf8")).toBe("module.exports=1");
   });
 
   it("returns empty diff when nothing is changed in workspace", async () => {

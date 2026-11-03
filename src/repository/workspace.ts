@@ -1,4 +1,4 @@
-import { mkdtemp, rm, mkdir, copyFile, lstat, readdir, unlink } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, copyFile, lstat, readdir, unlink, symlink } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { execa } from "execa";
@@ -8,6 +8,8 @@ export interface TaskWorkspace {
   sourceRepositoryRoot: string;
   workspaceRoot: string;
   baselineSnapshotDir: string;
+  /** Dependency directories linked from the source repo (absolute source paths), e.g. node_modules. */
+  linkedDependencies: string[];
   cleanup(): Promise<CleanupResult>;
   workerDiff(): Promise<WorkerDiffResult>;
 }
@@ -80,6 +82,13 @@ export async function createTaskWorkspace(opts: {
     }
   }
 
+  // Link installed dependencies (node_modules, Python venvs) from the source repo. They are
+  // gitignored, so the copy above skips them, and without them `npm test` in the workspace
+  // fails with "vitest: command not found". They are symlinks: never copied, excluded from
+  // the inventory and diff, and read-only in practice (path policy resolves the link to a
+  // path outside the workspace, and the command sandbox only allows writes to caches).
+  const linkedDependencies = await linkDependencyDirs(repositoryRoot, workspaceRoot);
+
   // Write metadata so stale recovery can identify and clean up this workspace
   // if the process is killed before cleanup runs.
   await writeWorkspaceMetadata(tmpBase, {
@@ -95,6 +104,7 @@ export async function createTaskWorkspace(opts: {
     sourceRepositoryRoot: repositoryRoot,
     workspaceRoot,
     baselineSnapshotDir,
+    linkedDependencies,
 
     async workerDiff(): Promise<WorkerDiffResult> {
       // Changed files: compare directory trees rather than parsing diff +++ headers.
@@ -109,7 +119,7 @@ export async function createTaskWorkspace(opts: {
       // --exclude=.git: exclude the .git pointer file present in git worktrees
       const result = await execa(
         "diff",
-        ["-ruN", "--no-dereference", "--exclude=.git", baselineSnapshotDir, workspaceRoot],
+        ["-ruN", "--no-dereference", "--exclude=.git", ...DEPENDENCY_DIR_NAMES.map((n) => `--exclude=${n}`), baselineSnapshotDir, workspaceRoot],
         { reject: false }
       );
 
@@ -143,6 +153,40 @@ export async function createTaskWorkspace(opts: {
       }
     },
   };
+}
+
+/** Ignored directories that hold installed dependencies (not project sources). */
+const DEPENDENCY_DIR_NAMES = ["node_modules", ".venv", "venv"];
+
+/**
+ * Symlink every ignored dependency directory (top level and in monorepo packages) from the
+ * source repo into the workspace at the same relative path. Returns the source paths linked.
+ */
+async function linkDependencyDirs(repositoryRoot: string, workspaceRoot: string): Promise<string[]> {
+  // --directory lists an ignored directory once instead of every file inside it.
+  const result = await execa("git", ["ls-files", "-oi", "--exclude-standard", "--directory"], {
+    cwd: repositoryRoot,
+    reject: false,
+  });
+  const dirs = result.stdout
+    .split("\n")
+    .map((l) => l.replace(/\/$/, ""))
+    .filter((rel) => rel && DEPENDENCY_DIR_NAMES.includes(rel.split("/").pop()!))
+    // a dependency dir nested inside another one (node_modules/x/node_modules) is already covered
+    .filter((rel) => !rel.split("/").slice(0, -1).some((seg) => DEPENDENCY_DIR_NAMES.includes(seg)));
+
+  const linked: string[] = [];
+  for (const rel of dirs) {
+    const target = join(workspaceRoot, rel);
+    try {
+      await mkdir(dirname(target), { recursive: true });
+      await symlink(join(repositoryRoot, rel), target, "dir");
+      linked.push(join(repositoryRoot, rel));
+    } catch {
+      // Already present or not linkable: the task still runs, tests may just lack deps.
+    }
+  }
+  return linked;
 }
 
 /**

@@ -10,6 +10,8 @@ import {
 } from "../integrations/claude-code.js";
 import { verifyCodexMcpRegistration } from "../integrations/codex.js";
 import { recoverStaleWorkspaces } from "../repository/stale-recovery.js";
+import { execa } from "execa";
+import { SANDBOX_EXEC, sandboxAvailable } from "../security/sandbox.js";
 
 type CheckStatus = "PASS" | "WARN" | "FAIL" | "SKIP";
 
@@ -118,6 +120,10 @@ export async function runDoctor(): Promise<void> {
     detail: commands.ripgrep.installed ? "available" : "not found — using grep fallback",
   });
 
+  // Command sandbox: actually run something under it, so a broken sandbox-exec shows up here.
+  const sandboxMode = cfgExists ? (await loadConfig().catch(() => null))?.security.sandbox ?? "auto" : "auto";
+  checks.push(await checkSandbox(sandboxMode));
+
   // Claude Code
   checks.push({
     name: "Claude Code installed",
@@ -187,4 +193,14 @@ export async function runDoctor(): Promise<void> {
   );
 
   if (failed > 0) process.exit(1);
+}
+
+async function checkSandbox(mode: "auto" | "off"): Promise<CheckResult> {
+  const name = "Command sandbox";
+  if (mode === "off") return { name, status: "WARN", detail: "disabled in config (security.sandbox = off)" };
+  if (!sandboxAvailable()) return { name, status: "WARN", detail: "sandbox-exec not available: commands run without OS isolation" };
+  const r = await execa(SANDBOX_EXEC, ["-p", "(version 1)(allow default)(deny network*)", "/usr/bin/true"], { reject: false });
+  return r.exitCode === 0
+    ? { name, status: "PASS", detail: "macOS Seatbelt: writes limited to the workspace, network denied" }
+    : { name, status: "FAIL", detail: `sandbox-exec failed: ${r.stderr.trim().slice(0, 120)}` };
 }

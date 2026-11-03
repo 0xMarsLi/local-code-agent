@@ -2,6 +2,7 @@ import { execa } from "execa";
 import { validateCommand, parseCommandString } from "../security/command-policy.js";
 import { TaskCancelledError } from "../worker/cancellation.js";
 import { logger } from "../observability/logger.js";
+import { sandboxArgs, type SandboxOptions } from "../security/sandbox.js";
 
 const MAX_OUTPUT_BYTES = 200_000;
 
@@ -78,10 +79,12 @@ export async function runCommand(
   params: RunCommandParams,
   repositoryRoot: string,
   defaultTimeoutMs = 600_000,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** When set, the command runs under the OS sandbox (macOS Seatbelt). */
+  sandbox?: SandboxOptions
 ): Promise<CommandResultExtended> {
   const args = parseCommandString(params.command);
-  const check = validateCommand(args);
+  const check = validateCommand(args, { workspaceRoot: repositoryRoot });
 
   if (!check.allowed) {
     throw new Error(`Command not permitted: ${check.reason}`);
@@ -95,7 +98,8 @@ export async function runCommand(
     throw new TaskCancelledError();
   }
 
-  const child = execa(args[0], args.slice(1), {
+  const argv = sandbox ? sandboxArgs(args, sandbox) : args;
+  const child = execa(argv[0]!, argv.slice(1), {
     cwd: repositoryRoot,
     reject: false,
     all: true,

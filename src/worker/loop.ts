@@ -19,6 +19,7 @@ import { logger } from "../observability/logger.js";
 import { type TaskLogger } from "../observability/task-logger.js";
 import { throwIfAborted, isTaskCancelledError } from "./cancellation.js";
 import { ContextBudget, fitToolResult } from "./context-budget.js";
+import { type SandboxOptions } from "../security/sandbox.js";
 
 export type LoopTermination =
   | { kind: "finish_requested"; summary: string; knownLimitations: string[] }
@@ -36,6 +37,8 @@ export interface LoopContext {
   signal?: AbortSignal;
   /** Effective context window (tokens). Sent to Ollama as num_ctx and used for the budget. */
   contextWindow: number;
+  /** OS sandbox for run_command; undefined when unavailable or disabled. */
+  sandbox?: SandboxOptions;
   /** Set by runWorkerLoop; tools read the per-call output cap from it. */
   budget?: ContextBudget;
 }
@@ -480,7 +483,8 @@ async function executeToolCall(
           { command: args.command as string, timeoutMs: args.timeout_ms as number | undefined },
           ctx.repositoryRoot,
           ctx.limits.maxCommandDurationMs,
-          ctx.signal
+          ctx.signal,
+          ctx.sandbox
         );
         const output = (result.stdout + "\n" + result.stderr).trim();
         state.commandsRun.push({

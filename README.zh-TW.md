@@ -228,7 +228,9 @@ local-slm-agent integration add codex    # 註冊至 Codex
 * 變更檔案清單透過比較 baseline snapshot 與最終 workspace 的目錄樹得出（不解析 diff header——可正確處理路徑中的空格、unicode 和特殊字元）
 * 所有變更路徑在執行 verification commands 前後都會驗證是否符合 `allowedPaths`、`forbiddenPaths` 及 sensitive file 規則。Verification commands 若寫入 allowed path 以外的檔案或建立 sensitive file，同樣觸發 `policy_violation`。
 * `.env`、private key 和 credentials 預設封鎖
-* 只有允許的 test、lint、build command 可以執行，不透過 shell 執行任意指令，不允許網路存取
+* 只有允許的 test、lint、build command 可以執行：不允許 shell metacharacter、不允許 `npx`，也不允許指向 workspace 以外的參數（`--output=/…`、`-o /…`、`../`）
+* 所有指令（worker 與 supervisor）都在 macOS sandbox（Seatbelt，透過 `sandbox-exec`）中執行。這才是真正的邊界，因為跑測試就是在執行模型寫的程式碼。寫入只限 workspace、暫存目錄與相依套件的 cache；網路一律禁止，只開放 loopback（測試用的本機 server 照常可用）；unix socket（Docker、SSH agent）也禁止。測試需要網路時設 `security.allowNetworkCommands: true`。`doctor` 會實際檢查 sandbox 是否可用
+* 已安裝的相依套件（`node_modules`、`.venv`）會從你的 repo 以 symlink 接到 workspace，`npm test` 才找得到；不會被複製、不進 diff，在 sandbox 內也無法寫入
 * Iteration、timeout 和 changed-file 數量限制
 * 對話維持在 context window 內：任務以 system message 送出（Ollama 截斷時一定保留），大檔案以整行為界分段回傳並附 `nextStartLine`，prompt 接近預算時把較早的工具結果換成短的提示。仍然放不下時以 `scope_too_large` escalate，而不是帶著被截斷的 prompt 繼續做
 * Memory guard 的 context 上限（記憶體不足時的 8K / 16K）每次都以 `num_ctx` 送出，實際生效
