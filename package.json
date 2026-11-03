@@ -20,7 +20,8 @@
     "test:run": "vitest run",
     "test:integration": "vitest run tests/integration",
     "test:ollama": "LOCAL_SLM_AGENT_OLLAMA_E2E=1 vitest run tests/e2e",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bench": "npm run build && node scripts/bench.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

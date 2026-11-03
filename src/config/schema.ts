@@ -10,7 +10,7 @@ export const ConfigSchema = z.object({
     id: z.string(),
     ollamaModel: z.string(),
     contextWindow: z.number().int().min(4096).max(131072).default(32768),
-    temperature: z.number().min(0).max(2).default(0.2),
+    temperature: z.number().min(0).max(2).default(0.6),
   }),
   worker: z.object({
     maxIterations: z.number().int().min(1).max(50).default(8),
@@ -42,10 +42,10 @@ export const DEFAULT_CONFIG: Config = {
     baseUrl: "http://127.0.0.1:11434",
   },
   model: {
-    id: "ornith-9b",
-    ollamaModel: "local-slm-agent-ornith",
+    id: "ornith-1.5-9b",
+    ollamaModel: "local-slm-agent-ornith-1.5",
     contextWindow: 32768,
-    temperature: 0.2,
+    temperature: 0.6,
   },
   worker: {
     maxIterations: 8,

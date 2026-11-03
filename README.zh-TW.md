@@ -178,11 +178,12 @@ get_task_log({
 
 | Model | Size | SWE-bench Verified | RAM |
 |-------|------|--------------------|-----|
-| `ornith:9b` (default) | 5.6 GB | 69.4% | 16 GB+ |
+| `ornith-1.5:9b` (default) | 6.6 GB | 70.6% | 16 GB+ |
+| `ornith:9b` | 5.6 GB | 69.4% | 16 GB+ |
 | `ornith:35b` | 22 GB | 75.6% | 32 GB+ |
 
 ```bash
-local-slm-agent model use ornith:35b
+local-slm-agent model use ornith-35b   # model ids: ornith-1.5-9b, ornith-9b, ornith-35b
 local-slm-agent model list
 ```
 

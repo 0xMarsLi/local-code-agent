@@ -6,3 +6,4 @@ dist/
 *.local
 tests/fixtures/
 .claude/worktrees/
+bench-results.jsonl

@@ -39,6 +39,8 @@ export interface LoopContext {
   signal?: AbortSignal;
   /** Effective context window (tokens). Sent to Ollama as num_ctx and used for the budget. */
   contextWindow: number;
+  /** Sampling, sent with every request (Ollama otherwise uses the Modelfile or its own defaults). */
+  sampling?: { temperature: number; top_p: number; top_k: number };
   /** OS sandbox for run_command; undefined when unavailable or disabled. */
   sandbox?: SandboxOptions;
   /** Set by runWorkerLoop; tools read the per-call output cap from it. */
@@ -309,7 +311,7 @@ export async function runWorkerLoop(
         tools: WORKER_TOOLS,
         // Per-request num_ctx makes the memory guard's cap (8K/16K) actually take effect;
         // the Modelfile value alone would ignore it.
-        options: { num_ctx: ctx.contextWindow, num_predict: budget.maxOutputTokens },
+        options: { num_ctx: ctx.contextWindow, num_predict: budget.maxOutputTokens, ...ctx.sampling },
         signal: ctx.signal,
       }, state, ctx);
     } catch (err) {

@@ -307,6 +307,11 @@ async function runDelegateWithWorkspace(
     signal,
     contextWindow,
     sandbox,
+    sampling: {
+      temperature: config.model.temperature,
+      top_p: MODEL_REGISTRY[config.model.id]?.topP ?? 0.95,
+      top_k: MODEL_REGISTRY[config.model.id]?.topK ?? 20,
+    },
   });
 
   const termination = loopState.termination;

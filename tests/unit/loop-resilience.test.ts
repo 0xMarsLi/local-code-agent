@@ -75,3 +75,12 @@ describe("invalid tool call accounting", () => {
     expect(s.termination).toMatchObject({ kind: "failed", reason: "invalid_tool_calls" });
   });
 });
+
+describe("request options", () => {
+  it("sends sampling, num_ctx and a per-turn output cap with every request", async () => {
+    const seen: Array<Record<string, unknown> | undefined> = [];
+    const c = { async chat(p: { options?: Record<string, unknown> }) { seen.push(p.options); return { message: finish(), metrics: {} }; } };
+    await runWorkerLoop(c as never, "task", { ...ctx(), sampling: { temperature: 0.6, top_p: 0.95, top_k: 20 } });
+    expect(seen[0]).toMatchObject({ num_ctx: 16384, num_predict: 4096, temperature: 0.6, top_p: 0.95, top_k: 20 });
+  });
+});
