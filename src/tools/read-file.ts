@@ -29,7 +29,7 @@ export interface ReadFileResult {
 }
 
 export async function readFile(params: ReadFileParams, policy: PathPolicy): Promise<ReadFileResult> {
-  await assertPathAllowed(params.path, policy);
+  await assertPathAllowed(params.path, policy, "read");
 
   const abs = join(policy.repositoryRoot, params.path);
   const raw = await fsReadFile(abs);

@@ -25,7 +25,7 @@ export async function listFiles(
   policy: PathPolicy
 ): Promise<ListFilesResult> {
   const relDir = params.directory ?? ".";
-  await assertPathAllowed(relDir, policy);
+  await assertPathAllowed(relDir, policy, "read");
 
   const absDir = join(policy.repositoryRoot, relDir);
   const pattern = params.pattern ?? "**/*";
@@ -48,7 +48,18 @@ export async function listFiles(
     ignore: ["node_modules/**", ".git/**", "dist/**", "build/**"],
   });
 
-  const filtered = entries.filter((e) => !ig.ignores(e));
+  // Hide forbidden paths and sensitive files (they cannot be read either).
+  const visible = await Promise.all(
+    entries.map(async (e) => {
+      try {
+        await assertPathAllowed(join(relDir, e), policy, "read");
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
+  const filtered = entries.filter((e, i) => visible[i] && !ig.ignores(e));
   const truncated = filtered.length > MAX_ENTRIES;
 
   return {

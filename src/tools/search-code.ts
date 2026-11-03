@@ -21,7 +21,7 @@ export async function searchCode(
   policy: PathPolicy
 ): Promise<SearchCodeResult> {
   const relDir = params.directory ?? ".";
-  await assertPathAllowed(relDir, policy);
+  await assertPathAllowed(relDir, policy, "read");
 
   const searchDir = join(policy.repositoryRoot, relDir);
 
@@ -41,12 +41,31 @@ export async function searchCode(
       searchDir,
     ];
 
-    const { stdout } = await execa("rg", args, { reject: false });
-    results = parseRgJson(stdout, policy.repositoryRoot);
+    const r = await execa("rg", args, { reject: false });
+    // With reject:false execa does not throw when rg is missing; it returns a failed result
+    // with no exit code. Exit 1 means "no matches" and is fine.
+    if (r.exitCode === undefined || r.exitCode > 1) throw new Error("ripgrep unavailable");
+    results = parseRgJson(r.stdout, policy.repositoryRoot);
   } catch {
     // Fallback to grep
     results = await grepFallback(params.query, searchDir, policy.repositoryRoot);
   }
+
+  // A match is file content, so it goes through the same read policy as read_file:
+  // no lines from .env, keys, or forbidden paths even when the search directory is allowed.
+  const files = [...new Set(results.map((m) => m.file))];
+  const readable = new Set<string>();
+  await Promise.all(
+    files.map(async (f) => {
+      try {
+        await assertPathAllowed(f, policy, "read");
+        readable.add(f);
+      } catch {
+        /* drop */
+      }
+    }),
+  );
+  results = results.filter((m) => readable.has(m.file));
 
   const truncated = results.length > MAX_RESULTS;
   return { matches: results.slice(0, MAX_RESULTS), truncated };

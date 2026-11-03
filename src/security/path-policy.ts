@@ -28,9 +28,23 @@ export async function canonicalize(p: string): Promise<string> {
   }
 }
 
+/** child is parent itself or inside it (not merely sharing a prefix: "src" must not match "srcx"). */
+function isWithin(child: string, parent: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * "read": anywhere in the workspace except forbidden paths and sensitive files. The worker
+ *   needs surrounding code (helpers, types, package.json) to follow existing patterns.
+ * "write": additionally restricted to allowedPaths ("Only modify files under these paths").
+ */
+export type PathAccess = "read" | "write";
+
 export async function assertPathAllowed(
   requestedPath: string,
-  policy: PathPolicy
+  policy: PathPolicy,
+  access: PathAccess = "write"
 ): Promise<string> {
   // Resolve the repository root first so any symlinks (e.g. /var → /private/var on macOS)
   // are followed consistently before constructing the absolute path for the requested file.
@@ -77,16 +91,16 @@ export async function assertPathAllowed(
   // Check forbidden paths
   for (const forbidden of policy.forbiddenPaths) {
     const forbiddenAbs = resolve(repoReal, forbidden);
-    if (canonical.startsWith(forbiddenAbs)) {
+    if (isWithin(canonical, forbiddenAbs)) {
       throw new PathPolicyError(`Path is forbidden`, requestedPath);
     }
   }
 
-  // Check allowed paths (if specified, must match one)
-  if (policy.allowedPaths.length > 0) {
+  // Check allowed paths (if specified, must match one) — writes only
+  if (access === "write" && policy.allowedPaths.length > 0) {
     const allowed = policy.allowedPaths.some((ap) => {
-      const apAbs = resolve(repoReal, ap);
-      return canonical.startsWith(apAbs);
+      const apAbs = resolve(repoReal, ap.replace(/\/\*\*$|\/\*$/, ""));
+      return isWithin(canonical, apAbs);
     });
     if (!allowed) {
       throw new PathPolicyError(`Path not in allowed paths`, requestedPath);
