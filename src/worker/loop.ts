@@ -1,5 +1,6 @@
 import {
   OllamaClient,
+  OllamaHttpError,
   type OllamaChatMessage,
   type OllamaTool,
   type OllamaUsageMetrics,
@@ -284,7 +285,7 @@ export async function runWorkerLoop(
 
     let response;
     try {
-      response = await client.chat({
+      response = await chatWithRetry(client, {
         model: ctx.ollamaModel,
         messages: state.messages,
         tools: WORKER_TOOLS,
@@ -292,7 +293,7 @@ export async function runWorkerLoop(
         // the Modelfile value alone would ignore it.
         options: { num_ctx: ctx.contextWindow },
         signal: ctx.signal,
-      });
+      }, state, ctx);
     } catch (err) {
       if (isTaskCancelledError(err)) {
         state.termination = { kind: "cancelled" };
@@ -390,6 +391,38 @@ export async function runWorkerLoop(
   return state;
 }
 
+/** Re-sampling attempts after a malformed tool call before the task fails. */
+const MALFORMED_OUTPUT_RETRIES = 2;
+
+/**
+ * One malformed sample (Ollama 500 while parsing the model's tool call) used to end the
+ * whole task as worker_error. The request itself is fine, so sample again. Each retry
+ * counts as an invalid tool call, so a model that keeps producing garbage still stops.
+ */
+async function chatWithRetry(
+  client: OllamaClient,
+  params: Parameters<OllamaClient["chat"]>[0],
+  state: LoopState,
+  ctx: LoopContext,
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await client.chat(params);
+    } catch (err) {
+      const retryable = err instanceof OllamaHttpError && err.isMalformedModelOutput;
+      if (!retryable || attempt >= MALFORMED_OUTPUT_RETRIES || state.invalidToolCalls + 1 >= ctx.limits.maxInvalidToolCalls) throw err;
+      state.invalidToolCalls++;
+      logger.warn(`Malformed tool call from the model, sampling again (${attempt + 1}/${MALFORMED_OUTPUT_RETRIES}): ${err.body.slice(0, 120)}`);
+      throwIfAborted(ctx.signal);
+    }
+  }
+}
+
+/** Required string arguments per tool, from the tool schemas. */
+const REQUIRED_ARGS: Record<string, string[]> = Object.fromEntries(
+  WORKER_TOOLS.map((t) => [t.function.name, ((t.function.parameters as { required?: string[] }).required ?? [])]),
+);
+
 async function executeToolCall(
   name: string,
   args: Record<string, unknown>,
@@ -397,6 +430,16 @@ async function executeToolCall(
   state: LoopState
 ): Promise<unknown> {
   logger.debug(`Tool call: ${name} ${JSON.stringify(args)}`);
+
+  // Only malformed calls count toward maxInvalidToolCalls: unknown tool, or a required
+  // argument missing. A tool that runs and reports a problem (path denied, file missing,
+  // patch did not apply, command not permitted) is normal feedback the model can act on;
+  // counting those ended tasks after three ordinary mistakes.
+  const missing = (REQUIRED_ARGS[name] ?? []).filter((k) => args?.[k] === undefined || args?.[k] === null || args?.[k] === "");
+  if (REQUIRED_ARGS[name] && missing.length) {
+    state.invalidToolCalls++;
+    return { error: `Missing required argument(s) for ${name}: ${missing.join(", ")}` };
+  }
 
   try {
     switch (name) {
@@ -557,7 +600,8 @@ async function executeToolCall(
       }
     }
   } catch (err) {
-    state.invalidToolCalls++;
+    // Cancellation must reach the loop, not come back to the model as a tool error.
+    if (isTaskCancelledError(err)) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`Tool ${name} error: ${msg}`);
     return { error: msg };
