@@ -25,7 +25,7 @@ export function buildSystemPrompt(input: DelegateImplementationInput): string {
 1. Use list_files or search_code to locate relevant files.
 2. Use read_file to understand the current code and existing patterns.
 3. Plan the concrete implementation steps.
-4. Use apply_patch or write_file to make changes.
+4. Change existing files with edit_file (exact old_text → new_text); create new files with write_file.
 5. Use run_command to verify.
 6. If verification fails, read the error, make a scoped fix, verify again.
 7. When done, call finish_task. If blocked, call escalate_task.

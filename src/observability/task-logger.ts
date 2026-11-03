@@ -10,6 +10,7 @@ export type ToolEventKind =
   | "list_files"
   | "search_code"
   | "read_file"
+  | "edit_file"
   | "apply_patch"
   | "write_file"
   | "run_command"
@@ -262,6 +263,7 @@ const TOOL_ICON: Record<ToolEventKind, string> = {
   list_files: "📂",
   search_code: "🔍",
   read_file: "📖",
+  edit_file: "✏️ ",
   apply_patch: "✏️ ",
   write_file: "📝",
   run_command: "⚙️ ",
@@ -341,6 +343,7 @@ function formatIterDetail(tool: ToolEventKind, detail: Record<string, unknown>):
       const range = detail.startLine != null ? `:${detail.startLine}-${detail.endLine}` : "";
       return `${detail.path}${range}  (${detail.totalLines ?? "?"} lines, ${detail.bytes ?? "?"} bytes)`;
     }
+    case "edit_file":
     case "apply_patch":
       return `${detail.path}`;
     case "write_file":

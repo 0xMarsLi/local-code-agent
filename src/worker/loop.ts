@@ -1,6 +1,5 @@
 import {
   OllamaClient,
-  OllamaHttpError,
   type OllamaChatMessage,
   type OllamaTool,
   type OllamaUsageMetrics,
@@ -12,6 +11,8 @@ import { listFiles } from "../tools/list-files.js";
 import { searchCode } from "../tools/search-code.js";
 import { readFile } from "../tools/read-file.js";
 import { applyPatch } from "../tools/apply-patch.js";
+import { editFile } from "../tools/edit-file.js";
+import { OllamaHttpError } from "../ollama/errors.js";
 import { writeFile } from "../tools/write-file.js";
 import { runCommand } from "../tools/run-command.js";
 import { toolGetGitStatus } from "../tools/git-status.js";
@@ -106,6 +107,23 @@ const WORKER_TOOLS: OllamaTool[] = [
           end_line: { type: "number" },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_file",
+      description:
+        "Preferred way to change an existing file: replace one exact block of text. old_text must match the file exactly (including indentation) and appear once. Read the file first.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path" },
+          old_text: { type: "string", description: "Exact text currently in the file" },
+          new_text: { type: "string", description: "Replacement text" },
+        },
+        required: ["path", "old_text", "new_text"],
       },
     },
   },
@@ -291,7 +309,7 @@ export async function runWorkerLoop(
         tools: WORKER_TOOLS,
         // Per-request num_ctx makes the memory guard's cap (8K/16K) actually take effect;
         // the Modelfile value alone would ignore it.
-        options: { num_ctx: ctx.contextWindow },
+        options: { num_ctx: ctx.contextWindow, num_predict: budget.maxOutputTokens },
         signal: ctx.signal,
       }, state, ctx);
     } catch (err) {
@@ -435,7 +453,7 @@ async function executeToolCall(
   // argument missing. A tool that runs and reports a problem (path denied, file missing,
   // patch did not apply, command not permitted) is normal feedback the model can act on;
   // counting those ended tasks after three ordinary mistakes.
-  const missing = (REQUIRED_ARGS[name] ?? []).filter((k) => args?.[k] === undefined || args?.[k] === null || args?.[k] === "");
+  const missing = (REQUIRED_ARGS[name] ?? []).filter((k) => args?.[k] === undefined || args?.[k] === null || (args?.[k] === "" && k !== "new_text"));
   if (REQUIRED_ARGS[name] && missing.length) {
     state.invalidToolCalls++;
     return { error: `Missing required argument(s) for ${name}: ${missing.join(", ")}` };
@@ -492,6 +510,20 @@ async function executeToolCall(
             ? { nextStartLine: result.nextStartLine, note: `Output limit reached. Call read_file again with start_line=${result.nextStartLine} to continue.` }
             : {}),
         };
+      }
+
+      case "edit_file": {
+        const result = await editFile(
+          { path: args.path as string, oldText: args.old_text as string, newText: args.new_text as string },
+          ctx.policy
+        );
+        state.changedFiles.add(args.path as string);
+        ctx.taskLogger?.emit({ type: "iteration", ts: Date.now(), iteration: state.iterations, tool: "edit_file",
+          detail: { path: args.path, line: result.replacedAtLine } });
+        if (state.changedFiles.size > ctx.limits.maxChangedFiles) {
+          throw new Error(`Changed files limit (${ctx.limits.maxChangedFiles}) exceeded.`);
+        }
+        return result;
       }
 
       case "apply_patch": {

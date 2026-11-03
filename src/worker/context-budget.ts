@@ -56,13 +56,19 @@ export interface CompactionResult {
 export class ContextBudget {
   /** Tokens available for the prompt: window minus room reserved for the reply. */
   readonly promptBudget: number;
+  /** Max tokens one reply may generate (sent as num_predict). */
+  readonly maxOutputTokens: number;
   private readonly toolSchemaTokens: number;
 
   constructor(
     readonly contextWindow: number,
     tools: OllamaTool[],
   ) {
-    const reserveForOutput = Math.min(4096, Math.floor(contextWindow / 8));
+    // Reasoning models think before each tool call; a quarter of the window leaves room for
+    // that. The same number caps generation, so one turn cannot run unbounded (measured:
+    // an uncapped ornith:9b turn thought for 649 s before a one-line patch).
+    const reserveForOutput = Math.min(8192, Math.floor(contextWindow / 4));
+    this.maxOutputTokens = reserveForOutput;
     this.toolSchemaTokens = estimateTextTokens(JSON.stringify(tools));
     this.promptBudget = contextWindow - reserveForOutput - this.toolSchemaTokens;
   }

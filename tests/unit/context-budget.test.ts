@@ -25,10 +25,12 @@ describe("estimateTextTokens", () => {
 });
 
 describe("ContextBudget", () => {
-  it("reserves room for the reply and the tool schema", () => {
+  it("reserves a quarter of the window (max 8K) for the reply, plus the tool schema", () => {
     const b = new ContextBudget(32768, TOOLS);
-    expect(b.promptBudget).toBeLessThan(32768 - 4096);
-    expect(b.promptBudget).toBeGreaterThan(32768 - 4096 - 200);
+    expect(b.maxOutputTokens).toBe(8192);
+    expect(b.promptBudget).toBeLessThan(32768 - 8192);
+    expect(b.promptBudget).toBeGreaterThan(32768 - 8192 - 200);
+    expect(new ContextBudget(16384, TOOLS).maxOutputTokens).toBe(4096);
   });
 
   it("caps a single tool result at a quarter of the budget", () => {

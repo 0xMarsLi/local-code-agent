@@ -32,6 +32,14 @@ export async function applyPatch(
   const beforeHash = hash(originalContent);
 
   const patched = await applyUnifiedDiff(originalContent, params.patch, abs);
+  // A patch that changes nothing used to come back as success with an unchanged hash, so
+  // the model believed its edit landed and kept building on it.
+  if (patched === originalContent) {
+    throw new Error(
+      `Patch did not change ${params.path}: its context/removed lines were not found in the current file. ` +
+        `Read the file again and use edit_file with an exact old_text, or regenerate the patch from the current content.`,
+    );
+  }
   await writeFile(abs, patched, "utf-8");
 
   const afterHash = hash(patched);
@@ -79,7 +87,8 @@ function applyBySearchReplace(original: string, patch: string, _targetPath: stri
   const hunks = parsePatchHunks(patch.split("\n"));
   let result = original;
 
-  for (const hunk of hunks) {
+  const missed: number[] = [];
+  for (const [i, hunk] of hunks.entries()) {
     // search = context + removed lines (what actually appears in the file)
     const search = hunk.lines
       .filter((l) => l.startsWith(" ") || l.startsWith("-"))
@@ -94,7 +103,13 @@ function applyBySearchReplace(original: string, patch: string, _targetPath: stri
 
     if (search && result.includes(search)) {
       result = result.replace(search, replace);
+    } else {
+      missed.push(i + 1);
     }
+  }
+  // Applying some hunks and silently dropping others leaves a half-edited file.
+  if (missed.length && missed.length < hunks.length) {
+    throw new Error(`Patch hunk(s) ${missed.join(", ")} of ${hunks.length} did not match the current file; nothing was applied.`);
   }
 
   return result;
