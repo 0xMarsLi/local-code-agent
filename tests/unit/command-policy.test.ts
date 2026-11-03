@@ -81,4 +81,12 @@ describe("parseCommandString", () => {
   it("handles extra whitespace", () => {
     expect(parseCommandString("  tsc  --noEmit  ")).toEqual(["tsc", "--noEmit"]);
   });
+
+  it("returns empty array for empty input", () => {
+    expect(parseCommandString("")).toEqual([]);
+  });
+
+  it("returns empty array for whitespace-only input", () => {
+    expect(parseCommandString("   ")).toEqual([]);
+  });
 });

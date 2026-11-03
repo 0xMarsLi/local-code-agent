@@ -158,5 +158,6 @@ export function validateCommand(args: string[], opts: { workspaceRoot?: string }
 
 export function parseCommandString(cmd: string): string[] {
   // Simple whitespace split — no shell interpretation
-  return cmd.trim().split(/\s+/);
+  const trimmed = cmd.trim();
+  return trimmed.length === 0 ? [] : trimmed.split(/\s+/);
 }
