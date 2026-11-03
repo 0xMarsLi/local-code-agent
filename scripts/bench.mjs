@@ -3,7 +3,7 @@
 // but not edit (they are outside allowedPaths). The supervisor runs them as verificationCommands, so
 // "passed" is decided by tests, not by the model's own report.
 //   npm run build && node scripts/bench.mjs <ollama-model> <label> [reps]
-import { mkdtemp, mkdir, writeFile, appendFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, appendFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -97,6 +97,7 @@ for (let rep = 1; rep <= reps; rep++) {
       ptok: r.metrics?.localPromptTokens, ctok: r.metrics?.localCompletionTokens,
       changed: r.changedFiles, resultChars: JSON.stringify(r).length,
     };
+    await rm(root, { recursive: true, force: true });
     console.log(JSON.stringify(row));
     await appendFile(process.env.BENCH_OUT ?? 'bench-results.jsonl', JSON.stringify(row) + '\n');
   }
