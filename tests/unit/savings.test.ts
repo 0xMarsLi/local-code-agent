@@ -18,4 +18,8 @@ describe("savings estimate", () => {
     expect(formatTokens(23_938)).toBe("24K");
     expect(formatTokens(1_250_000)).toBe("1.3M");
   });
+  it("shows near-million values in millions", () => {
+    expect(formatTokens(999_999)).toBe("1.0M");
+    expect(formatTokens(999_500)).toBe("1.0M");
+  });
 });
