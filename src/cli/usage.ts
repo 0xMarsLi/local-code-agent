@@ -1,5 +1,6 @@
 import { readGlobalUsage, readProjectSummaries } from "../observability/task-logger.js";
 import { resolveRepositoryRoot } from "../repository/root.js";
+import { formatTokens, readSavings } from "../observability/savings.js";
 
 export async function runUsage(opts: { project?: boolean }): Promise<void> {
   if (opts.project) {
@@ -37,6 +38,20 @@ async function showGlobalUsage(): Promise<void> {
   process.stdout.write(`Avg iterations: ${avgIterations.toFixed(1)}\n`);
   if (totalPrompt > 0) {
     process.stdout.write(`Local tokens:  ${totalPrompt.toLocaleString()}p  /  ${totalCompletion.toLocaleString()}c\n`);
+  }
+  const savings = await readSavings();
+  if (savings.length > 0) {
+    const off = savings.reduce((s, e) => s + e.offloadedTokens, 0);
+    const ret = savings.reduce((s, e) => s + e.returnedTokens, 0);
+    const saved = savings.reduce((s, e) => s + e.savedTokens, 0);
+    const done = savings.filter((e) => e.status === "completed");
+    const savedDone = done.reduce((s, e) => s + e.savedTokens, 0);
+    process.stdout.write(`\nCloud context saved (estimate)\n`);
+    process.stdout.write(`  Worker read/wrote:   ${formatTokens(off)} tokens\n`);
+    process.stdout.write(`  Returned to agent:   ${formatTokens(ret)} tokens\n`);
+    process.stdout.write(`  Saved:               ${formatTokens(saved)} tokens  (${off ? Math.round((saved / off) * 100) : 0}%)\n`);
+    process.stdout.write(`  From completed tasks: ${formatTokens(savedDone)} tokens over ${done.length} task(s)\n`);
+    process.stdout.write(`  Estimate: assumes the cloud agent would have read what the worker read.\n`);
   }
   process.stdout.write(`Period:        ${first} → ${last}\n\n`);
 }

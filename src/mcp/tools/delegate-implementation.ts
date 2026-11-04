@@ -1,5 +1,6 @@
 import { DelegateImplementationInputSchema } from "../../worker/session.js";
 import { runDelegate } from "../../worker/runner.js";
+import { serializeResult } from "../../worker/result.js";
 import { loadConfig } from "../../config/store.js";
 import { logger } from "../../observability/logger.js";
 
@@ -37,5 +38,5 @@ export async function handleDelegateImplementation(
   logger.info(`Delegating task: ${parseResult.data.objective.slice(0, 100)}`);
 
   const result = await runDelegate(parseResult.data, config, { signal });
-  return JSON.stringify(result, null, 2);
+  return serializeResult(result);
 }

@@ -20,7 +20,7 @@ import { toolGetGitDiff } from "../tools/git-diff.js";
 import { logger } from "../observability/logger.js";
 import { type TaskLogger } from "../observability/task-logger.js";
 import { throwIfAborted, isTaskCancelledError } from "./cancellation.js";
-import { ContextBudget, fitToolResult } from "./context-budget.js";
+import { ContextBudget, estimateTextTokens, fitToolResult } from "./context-budget.js";
 import { type SandboxOptions } from "../security/sandbox.js";
 
 export type LoopTermination =
@@ -61,6 +61,8 @@ export interface LoopState {
     truncated: boolean;
   }>;
   aggregatedMetrics: OllamaUsageMetrics;
+  /** Tool results the worker consumed + tokens it generated (estimate), for the savings stat. */
+  offloadedTokens: number;
   startMs: number;
   termination?: LoopTermination;
 }
@@ -256,6 +258,7 @@ export async function runWorkerLoop(
     changedFiles: new Set(),
     commandsRun: [],
     aggregatedMetrics: {},
+    offloadedTokens: 0,
     startMs: Date.now(),
   };
 
@@ -346,6 +349,8 @@ export async function runWorkerLoop(
       state.aggregatedMetrics.modelLoadDurationMs = response.metrics.modelLoadDurationMs;
     }
 
+    state.offloadedTokens += response.metrics.completionTokens ?? estimateTextTokens(response.message.content ?? "");
+
     // Log model turn (full content for diagnosis)
     ctx.taskLogger?.emit({
       type: "model_turn",
@@ -390,6 +395,7 @@ export async function runWorkerLoop(
       }
 
       const toolContent = fitToolResult(JSON.stringify(toolResult), budget.maxToolOutputChars());
+      state.offloadedTokens += estimateTextTokens(toolContent);
       ctx.taskLogger?.emit({
         type: "model_turn",
         ts: Date.now(),

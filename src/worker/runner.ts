@@ -1,9 +1,10 @@
 import { OllamaClient } from "../ollama/client.js";
 import { type Config } from "../config/schema.js";
 import { type DelegateImplementationInput, type ImplementationResult } from "./session.js";
-import { makeFailedResult, makeNeedsCloudAgentResult, makeCancelledResult, compactResult } from "./result.js";
+import { makeFailedResult, makeNeedsCloudAgentResult, makeCancelledResult, compactResult, serializeResult } from "./result.js";
 import { buildLimits } from "./limits.js";
 import { runWorkerLoop } from "./loop.js";
+import { computeSavings, recordSavings } from "../observability/savings.js";
 import { dependencyCacheDirs, sandboxAvailable, type SandboxOptions } from "../security/sandbox.js";
 import { buildPathPolicy } from "../repository/policy.js";
 import { resolveRepositoryRoot } from "../repository/root.js";
@@ -81,7 +82,25 @@ export function makeProductionDeps(config: Config): WorkerRuntimeDeps {
   };
 }
 
+/**
+ * Run a delegated task and attach the savings estimate: how much context the cloud agent
+ * did not have to read because the local worker did (see observability/savings.ts).
+ */
 export async function runDelegate(
+  input: DelegateImplementationInput,
+  config: Config,
+  options?: { signal?: AbortSignal; deps?: WorkerRuntimeDeps }
+): Promise<ImplementationResult> {
+  const result = await runDelegateInner(input, config, options);
+  const offloaded = result.metrics?.offloadedTokens;
+  if (!offloaded) return result;
+  const savings = computeSavings(offloaded, serializeResult(result));
+  const withSavings = { ...result, metrics: { ...result.metrics, savings } };
+  await recordSavings({ ts: Date.now(), taskId: result.taskId ?? "", status: result.status, ...savings }).catch(() => undefined);
+  return withSavings;
+}
+
+async function runDelegateInner(
   input: DelegateImplementationInput,
   config: Config,
   options?: { signal?: AbortSignal; deps?: WorkerRuntimeDeps }
@@ -341,6 +360,7 @@ async function runDelegateWithWorkspace(
           iterations: loopState.iterations,
           durationMs,
           localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
           localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
         },
         taskLogPath: taskLogger.getLastTaskLogPath(),
@@ -367,6 +387,7 @@ async function runDelegateWithWorkspace(
           iterations: loopState.iterations,
           durationMs,
           localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
           localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
           modelLoadDurationMs: loopState.aggregatedMetrics.modelLoadDurationMs,
         },
@@ -419,6 +440,7 @@ async function runDelegateWithWorkspace(
         iterations: loopState.iterations,
         durationMs,
         localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
         localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
         modelLoadDurationMs: loopState.aggregatedMetrics.modelLoadDurationMs,
       },
@@ -455,6 +477,7 @@ async function runDelegateWithWorkspace(
           iterations: loopState.iterations,
           durationMs,
           localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
           localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
         },
         taskLogPath: taskLogger.getLastTaskLogPath(),
@@ -489,6 +512,7 @@ async function runDelegateWithWorkspace(
           iterations: loopState.iterations,
           durationMs,
           localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
           localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
         },
         taskLogPath: taskLogger.getLastTaskLogPath(),
@@ -557,6 +581,7 @@ async function runDelegateWithWorkspace(
           iterations: loopState.iterations,
           durationMs,
           localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
           localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
         },
         taskLogPath: taskLogger.getLastTaskLogPath(),
@@ -591,6 +616,7 @@ async function runDelegateWithWorkspace(
           iterations: loopState.iterations,
           durationMs,
           localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
           localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
         },
         taskLogPath: taskLogger.getLastTaskLogPath(),
@@ -654,6 +680,7 @@ async function runDelegateWithWorkspace(
       iterations: loopState.iterations,
       durationMs,
       localPromptTokens: loopState.aggregatedMetrics.promptTokens,
+          offloadedTokens: loopState.offloadedTokens,
       localCompletionTokens: loopState.aggregatedMetrics.completionTokens,
       modelLoadDurationMs: loopState.aggregatedMetrics.modelLoadDurationMs,
     },

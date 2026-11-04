@@ -108,3 +108,8 @@ export function makeFailedResult(
     ...partial,
   };
 }
+
+/** What the cloud agent receives. Compact JSON: indentation is tokens the cloud agent pays for. */
+export function serializeResult(result: ImplementationResult): string {
+  return JSON.stringify(result);
+}

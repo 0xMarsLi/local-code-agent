@@ -68,6 +68,10 @@ export interface ImplementationResult {
     durationMs: number;
     localPromptTokens?: number;
     localCompletionTokens?: number;
+    /** Tool output the worker consumed plus tokens it generated (estimate). */
+    offloadedTokens?: number;
+    /** Estimated cloud-agent context saved by delegating; see observability/savings.ts. */
+    savings?: { offloadedTokens: number; returnedTokens: number; savedTokens: number; savedPct: number };
     modelLoadDurationMs?: number;
     evaluationDurationMs?: number;
   };

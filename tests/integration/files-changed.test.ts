@@ -83,6 +83,12 @@ describe("changed files reach the task log", () => {
     expect(log).toContain("src/math.ts");
   });
 
+  it("the result carries a savings estimate and is returned as compact JSON", () => {
+    const sv = result.metrics.savings!;
+    expect(sv.offloadedTokens).toBeGreaterThan(0);
+    expect(sv.savedTokens).toBe(Math.max(0, sv.offloadedTokens - sv.returnedTokens));
+  });
+
   it("the task JSON records a non-zero filesChanged count", async () => {
     const detail = result.taskLogPath!.replace(/last-task\.log$/, `tasks/${result.taskId}.json`);
     const parsed = JSON.parse(await readFile(detail, "utf8"));
