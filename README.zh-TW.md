@@ -1,271 +1,158 @@
 # Local SLM Agent
 
+**讓 Claude Code 或 Codex 把例行的寫程式工作，交給你電腦上的小模型去做。**
+
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
-一個 MCP server，把範圍明確的實作任務交給本地端小型語言模型執行。
+![license](https://img.shields.io/badge/license-MIT-blue) ![platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey) ![node](https://img.shields.io/badge/node-%E2%89%A520-green) ![runtime](https://img.shields.io/badge/runtime-Ollama-black)
 
-因為每次找檔案、改程式、跑測試、看錯誤，再叫雲端大模型重來一次，token 真的很貴。
+規劃和審查還是交給雲端 agent，跑腿的事交給本機模型：找檔案、改程式、跑測試、看錯誤、再修一次。最後回給雲端 agent 的是一份 diff 和測試結果，而不是塞滿檔案內容的 context。
 
 ```text
-Claude Code / Codex
-        │
-        │ objective + scope + acceptance criteria
-        ▼
- Local SLM Agent
- read → search → plan → patch → test → iterate
-        │
-        │ diff + verification results
-        ▼
- primary agent reviews
+Claude Code / Codex ── 目標、可修改的路徑、測試指令 ──▶ Local SLM Agent
+                                                          │
+                              讀 → 改 → 測 → 修            │  本機模型（Ollama），
+                              在用完即刪的 git worktree 裡  │  在沙盒中執行
+                                                          ▼
+Claude Code / Codex ◀────── diff ＋ 測試結果 ＋ 省下的量 ────┘
 ```
 
-Claude Code、Codex 或其他 MCP client 還是負責理解需求、做重要決策和最後 review。
+## 為什麼
 
-Local SLM Agent 負責在你的機器上：
+agent 寫程式時，大部分 token 花在「讀」：讀程式碼、讀測試輸出，而不是花在「決定怎麼做」。這個工具把「讀」留在本機。
 
-* 找相關程式碼
-* 自己規劃具體實作方式
-* 修改指定範圍內的檔案
-* 執行測試、lint 或 type-check
-* 根據錯誤有限次修正
-* 回傳 diff 和驗證結果
+- **少用雲端 token**：雲端 agent 收到的是精簡的 diff 和測試摘要，不是小模型讀過的所有檔案和 log。每次結果都會回報有多少內容留在本機（見[省下的量](#省下的量)）。
+- **用測試驗收，不信模型自己說**：只有你給的驗證指令通過，任務才算完成。
+- **放著跑也安全**：小模型在暫時的 git worktree 裡工作，並受 macOS 沙盒限制，寫不到 workspace 以外的地方，也連不上網路。
 
-它不是另一套 Claude Code。
+## 實測結果
 
-它比較像是 Claude Code 交代事情後，在本地幫忙把實作做完的 worker。
+3 道小考題，答案由模型改不到的隱藏測試判定，每題跑 3 次，在 24 GB 的 MacBook 上測（[方法與細節](docs/benchmark.md)）：
 
----
+| 模型 | 通過 | 中位步數 |
+|---|---|---|
+| **Ornith 1.5 9B**（預設） | **9 / 9** | 5 |
+| Ornith 1.0 9B | 8 / 9 | 7 |
+| 同一組題目，0.1 版的 agent 修正前 | 0 / 9 | — |
 
-## 適合交給它的任務
+最後一列才是重點：用小模型時，外圍的工具（harness）跟模型本身一樣重要。
 
-* 根據既有 pattern 實作 function
-* 新增 unit tests
-* 修正明確的 type error
-* DTO、schema、mapper 修改
-* 加入 validation
-* 小型 API migration
-* 加 logging 或 metrics
-* 修正 lint 問題
-* 有明確預期行為的簡單 bug fix
+## 快速開始
 
-不適合：
-
-* 「幫我看看這個 repo」
-* 「修好登入」
-* 「重構一下」
-* 架構設計
-* 不知道 root cause 的 debugging
-* 資安敏感修改（沒有具體方案）
-* 跨 repository 的大型任務
-
-簡單判斷：
-
-> 四個問題都有答案才適合：要達成什麼？可以改哪裡？什麼叫完成？怎麼驗證？
-
----
-
-## Quick start
-
-**Requirements:** macOS Apple Silicon · Node 20+ · Git · ripgrep · [Ollama](https://ollama.com)
+需求：Apple Silicon 的 macOS、Node 20 以上、Git、[Ollama](https://ollama.com)。[ripgrep](https://github.com/BurntSushi/ripgrep) 可裝可不裝。
 
 ```bash
-npm install -g local-slm-agent
-local-slm-agent init    # 檢查 Ollama、推薦並下載模型、註冊 MCP
-local-slm-agent doctor  # 確認設定正常
+git clone https://github.com/0xMarsLi/local-code-agent.git
+cd local-code-agent
+npm install && npm run build && npm link
+
+local-slm-agent init     # 依記憶體選模型、下載、註冊 MCP server
+local-slm-agent doctor   # 檢查 Ollama、模型、沙盒與整合
 ```
 
-`init` 會：
+接著在 Claude Code 裡說：
 
-1. 檢查 Ollama
-2. 依硬體推薦並下載模型
-3. 註冊 MCP server
-4. 安裝 delegation instructions
-5. 執行基本測試
+> 用 local agent 讓 `slugify` 把連續的 dash 合併成一個。只能改 `src/slug.ts` 和它的測試，用 `npm test -- slug` 驗證。
 
-安裝完成後，支援的 coding agent 就可以透過 MCP 委派適合的 implementation task。
+## 一個任務怎麼跑
 
-實際是否呼叫，仍取決於 host agent 和它收到的 instructions。AI 有時候很聽話，有時候也只是看起來有在聽。
-
----
-
-## How it works
-
-1. Primary agent 呼叫 `delegate_implementation`
-2. 從 HEAD 建立暫時的 Git worktree。只複製 tracked 和 untracked-non-ignored 的檔案（透過 `git ls-files -co --exclude-standard`）——node_modules 和其他 gitignored 目錄不會被複製。同一份檔案集也會被快照為不可變的 baseline。
-3. Worker 在隔離的 worktree 內讀檔、搜尋、自行規劃、修改、測試、迭代
-4. Worker 達成條件後呼叫 `finish_task`；若無法安全完成則呼叫 `escalate_task`
-5. Supervisor 將所有變更路徑（透過比較 baseline snapshot 與最終 workspace 的目錄樹得出）驗證是否符合 `allowedPaths`、`forbiddenPaths` 及 sensitive file 規則
-6. Supervisor 在 worktree 中獨立重新執行 `verificationCommands`，再次驗證變更路徑
-7. 回傳 diff、測試結果和 task log path
-8. 無論結果如何，暫時 worktree 一律清理
-9. Primary agent review diff 後決定是否採用
-
-Worker 不會直接修改你目前正在工作的 working tree。diff 是透過比較 baseline snapshot 與最終 workspace 狀態產生的，不依賴 git status 或 worker 自行回報。
-
----
-
-## MCP tools
-
-### `delegate_implementation`
+1. Claude Code 呼叫 `delegate_implementation`，帶上目標、驗收標準、`allowedPaths`（可修改的路徑）和 `verificationCommands`（驗證指令）。
+2. 從你目前的工作目錄（含還沒 commit 的修改）建一個暫時的 git worktree。已安裝的相依套件（`node_modules`、`.venv`）用連結接進去，不複製。
+3. 本機模型在裡面工作：整個 repo 都能讀（密碼、金鑰類檔案除外），但只能改 `allowedPaths`。
+4. supervisor 自己重跑一次驗證指令，並檢查每個被改動的路徑是否符合規則。
+5. 回傳 diff、測試結果和省下的量，然後刪掉 worktree。你的工作目錄在你套用 diff 之前完全不會被動到。
 
 ```typescript
 delegate_implementation({
-  objective: string,
-  acceptanceCriteria: string[],
-  allowedPaths: string[],
-  verificationCommands: string[],
-  implementationGuidance?: string[],
-  maxIterations?: number,           // 預設：8
-  workingDirectory?: string,
+  objective: "refresh token 過期時應回傳 UnauthorizedError，而不是建立新 session",
+  acceptanceCriteria: ["過期 token → UnauthorizedError", "有效 token 照常運作", "補上測試"],
+  allowedPaths: ["src/auth/", "tests/auth/"],
+  verificationCommands: ["npm test -- auth"],
+  implementationGuidance: ["沿用既有的 token 過期判斷函式"],
 })
 ```
 
-**範例：**
+回傳狀態：`completed`（驗證通過）、`failed`、`timed_out`、`needs_cloud_agent`（小模型主動交回：範圍太大、需要做決策，或缺少資訊）。
 
-```typescript
-delegate_implementation({
-  objective:
-    "Refresh token 過期時，refresh endpoint 應回傳 UnauthorizedError，而不是建立新 session",
+## 適合交給它的工作
 
-  acceptanceCriteria: [
-    "過期 refresh token 回傳 UnauthorizedError",
-    "有效 refresh token 仍可建立 session",
-    "public response shape 不變",
-    "新增對應測試"
-  ],
+適合的任務有明確目標、範圍清楚，而且有指令可以證明做對了：
 
-  allowedPaths: [
-    "src/auth/**",
-    "tests/auth/**"
-  ],
+- 照現有寫法實作函式、補測試、修型別錯誤
+- 加驗證、改 DTO 或 mapper、小型 API 遷移、修 lint
+- 預期行為清楚的 bug
 
-  verificationCommands: [
-    "npm test -- auth"
-  ],
+這些還是留給雲端 agent：沒有明確方向的除錯（「修好登入流程」）、重構、架構決策、沒有具體計畫的安全相關修改，以及跨多個 repo 的工作。
 
-  implementationGuidance: [
-    "Reuse the existing token expiry helper",
-    "Do not add a dependency"
-  ]
-})
+## 模型
+
+`init` 會挑記憶體放得下的最佳模型。切換用 `local-slm-agent model use <id>`。
+
+| id | 開發者 | 大小 | 記憶體 | SWE-bench Verified | 備註 |
+|---|---|---|---|---|---|
+| `ornith-1.5-9b` | DeepReinforce | 6.6 GB | 16 GB+ | 70.6% | **預設**，本機實測 9/9 |
+| `ornith-9b` | DeepReinforce | 5.6 GB | 16 GB+ | 69.4% | 本機實測 8/9，最小 |
+| `gemma4-12b` | Google DeepMind | 8 GB | 16 GB+ | — | 同級距的另一家選擇 |
+| `devstral-small-2-24b` | Mistral AI | 15 GB | 32 GB+ | 65.8% | |
+| `qwen3.8-27b` | Alibaba Qwen | 18 GB | 32 GB+ | —（Pro 61.7%） | |
+| `ornith-35b` | DeepReinforce | 22 GB | 32 GB+ | 75.6% | 32 GB 以上的預設 |
+| `qwen3.6-35b-a3b` | Alibaba Qwen | 24 GB | 32 GB+ | 73.4% | MoE，每次只動用 3B，速度快 |
+
+分數是各開發者公布的數字，標明「本機實測」的除外。每個模型都使用開發者建議的取樣參數。想在自己電腦上測某個模型，跑 `npm run bench -- <ollama 模型名稱>`。
+
+## 省下的量
+
+每次結果都會附上「省下多少雲端 context」的估計，`local-slm-agent usage` 會加總：
+
+```text
+Cloud context saved (estimate)
+  Worker read/wrote:   3.2K tokens
+  Returned to agent:   1.1K tokens
+  Saved:               2.0K tokens  (64%)
 ```
 
-**Result statuses：**
+這是在本專案上的一個真實任務：Ornith 1.5 修了 `formatTokens` 的一個邊界錯誤並補上測試，花 66 秒、5 步，產出的 diff 在 git 歷史裡。小模型讀了兩個檔案、跑了測試，雲端 agent 只收到 3.5 KB 的結果。
 
-| Status | 意義 |
-|--------|------|
-| `completed` | 所有 acceptance criteria 已驗證通過 |
-| `failed` | Worker 遇到無法恢復的錯誤 |
-| `timed_out` | 達到 iteration 或時間限制 |
-| `needs_cloud_agent` | 任務需要架構決策、缺少必要 context，或超出安全邊界 |
+「Worker read/wrote」是小模型讀進來的檔案內容、搜尋結果、指令輸出，加上它產生的內容；「Returned」是雲端 agent 實際收到的結果。這個估計假設雲端 agent 自己做的話，也會讀差不多的東西。小模型要讀的越多，省得越多；像考題那種只有 5 行的小檔案，幾乎省不到什麼。所以適合交出去的，是需要實際讀程式、跑測試的任務。
 
-### `get_task_log`
+## 安全性
 
-```typescript
-get_task_log({
-  taskId?: string,
-  section?: "summary" | "commands" | "diff" | "timeline" | "all"
-})
-```
+- **隔離**：每個任務都在暫時的 git worktree 裡執行。diff 是比對「任務開始前的快照」和「結束時的狀態」算出來的，不採信模型自己的回報。
+- **作業系統沙盒**：小模型和 supervisor 執行的每個指令都經過 macOS Seatbelt（`sandbox-exec`），和 Codex CLI 用的是同一套機制。寫入只限 workspace、暫存目錄和相依套件的 cache；網路一律禁止，只開放 loopback；unix socket（Docker、SSH agent）也禁止。`doctor` 會實際檢查沙盒是否可用。測試需要網路的話，設定 `security.allowNetworkCommands: true`。
+- **路徑規則**：整個 repo 都能讀，`forbiddenPaths` 和機密檔（`.env`、金鑰、憑證）除外；只能改 `allowedPaths`。搜尋結果裡來自機密檔的內容會被濾掉。
+- **指令規則**：只能跑測試、lint、build 類工具；不允許 shell 特殊字元、不允許 `npx`、不允許指向 workspace 以外的參數。
+- **上限**：步數、時間、改動檔案數、每輪輸出長度和 context 大小都有上限。對話放不下時會主動交回，不會帶著被截斷的內容繼續做。
+- **清理**：worktree 在 `finally` 裡刪除。萬一程式當掉，`doctor` 或下次啟動會清掉殘留的 workspace。
 
-通常不需要讀完整 log。
-
-主要是在 diff 被截斷、測試失敗，或想知道模型到底剛剛在忙什麼時使用。
-
----
-
-## Supported models
-
-| Model | Size | SWE-bench Verified | RAM |
-|-------|------|--------------------|-----|
-| `ornith-1.5:9b` (default) | 6.6 GB | 70.6% | 16 GB+ |
-| `ornith:9b` | 5.6 GB | 69.4% | 16 GB+ |
-| `ornith:35b` | 22 GB | 75.6% | 32 GB+ |
-
-```bash
-local-slm-agent model use ornith-35b   # model ids: ornith-1.5-9b, ornith-9b, ornith-35b
-local-slm-agent model list
-```
-
-`init` 會自動依硬體選擇最適合的模型。
-
----
+已知限制：只支援 macOS（沒有 `sandbox-exec` 時指令會在沒有隔離的情況下執行，並顯示警告）。symlink 和只改執行權限的變更不會出現在 diff 裡。
 
 ## CLI
 
 ```bash
-local-slm-agent init                     # setup wizard
-local-slm-agent doctor                   # system health check
-local-slm-agent logs                     # 當前 repo 最近一次 task log
-local-slm-agent logs --history           # 最近 task 列表
-local-slm-agent usage                    # global token + task 統計
-local-slm-agent usage --project          # 當前 repo 的 task 歷史
-local-slm-agent model list               # 可用模型
-local-slm-agent model use <model>        # 切換模型
-local-slm-agent integration add claude   # 註冊至 Claude Code
-local-slm-agent integration add codex    # 註冊至 Codex
+local-slm-agent init                    # 設定精靈（--yes 使用預設值）
+local-slm-agent doctor                  # 健康檢查
+local-slm-agent model list              # 模型、大小、分數
+local-slm-agent model use <id>          # 切換模型
+local-slm-agent logs [--history]        # 上一個任務的時間軸／最近的任務
+local-slm-agent usage [--project]       # token 用量與省下的量（全部或單一 repo）
+local-slm-agent integration add claude  # 或 codex
+local-slm-agent config set <key> <val>  # 例如 model.contextWindow 32768
 ```
 
----
+任務記錄存在 `~/.local-slm-agent/logs/`：易讀的時間軸（`last-task.log`）、diff，以及每個任務完整的模型對話（保留 7 天）。
 
-## Task logs
+## 開發
 
-存放於 `~/.local-slm-agent/logs/`，依 repo 分類：
+```bash
+npm test             # 單元＋整合測試（不需要 Ollama）
+npm run test:ollama  # 用真的模型跑端到端測試
+npm run bench -- ornith-1.5:9b 1.5 3
+```
 
-| 檔案 | 內容 | 保留期限 |
-|------|------|----------|
-| `last-task.log` | 人類可讀 timeline | 每次覆蓋 |
-| `last-task.diff` | Git diff | 每次覆蓋 |
-| `tasks/<id>.json` | 完整 model dialogue + events | 7 天 |
-| `tasks.jsonl` | 每次 task 摘要 | 90 天 |
-| `global/usage.jsonl` | 跨所有 repo 的 token 用量 | 永久 |
+## 它不是什麼
 
----
+它不是另一個完整的 coding agent：沒有聊天介面、沒有 IDE、沒有多 agent 協作。它只做一件事：接下一個定義清楚的實作任務，在本機做完，交回一份驗證過的 diff。
 
-## Safety
-
-* 每個 task 在暫時 Git worktree 中執行，不直接修改 active working tree
-* Workspace 複製使用 `git ls-files`——node_modules 和 gitignored 目錄從不被複製
-* 變更檔案清單透過比較 baseline snapshot 與最終 workspace 的目錄樹得出（不解析 diff header——可正確處理路徑中的空格、unicode 和特殊字元）
-* 所有變更路徑在執行 verification commands 前後都會驗證是否符合 `allowedPaths`、`forbiddenPaths` 及 sensitive file 規則。Verification commands 若寫入 allowed path 以外的檔案或建立 sensitive file，同樣觸發 `policy_violation`。
-* `.env`、private key 和 credentials 預設封鎖
-* 只有允許的 test、lint、build command 可以執行：不允許 shell metacharacter、不允許 `npx`，也不允許指向 workspace 以外的參數（`--output=/…`、`-o /…`、`../`）
-* 所有指令（worker 與 supervisor）都在 macOS sandbox（Seatbelt，透過 `sandbox-exec`）中執行。這才是真正的邊界，因為跑測試就是在執行模型寫的程式碼。寫入只限 workspace、暫存目錄與相依套件的 cache；網路一律禁止，只開放 loopback（測試用的本機 server 照常可用）；unix socket（Docker、SSH agent）也禁止。測試需要網路時設 `security.allowNetworkCommands: true`。`doctor` 會實際檢查 sandbox 是否可用
-* 已安裝的相依套件（`node_modules`、`.venv`）會從你的 repo 以 symlink 接到 workspace，`npm test` 才找得到；不會被複製、不進 diff，在 sandbox 內也無法寫入
-* Iteration、timeout 和 changed-file 數量限制
-* 對話維持在 context window 內：任務以 system message 送出（Ollama 截斷時一定保留），大檔案以整行為界分段回傳並附 `nextStartLine`，prompt 接近預算時把較早的工具結果換成短的提示。仍然放不下時以 `scope_too_large` escalate，而不是帶著被截斷的 prompt 繼續做
-* Memory guard 的 context 上限（記憶體不足時的 8K / 16K）每次都以 `num_ctx` 送出，實際生效
-* Supervisor 在 worker 完成後於 workspace 中獨立重新執行 `verificationCommands`
-* Cleanup 在 `finally` block 中執行——無論失敗、timeout 或例外，一律清理。Cleanup 失敗只加入 warning，不改變主要 status。
-* Policy violation（超出 `allowedPaths`、forbidden path、sensitive file、traversal）會在回傳 diff 前以 `policy_violation` 結束任務
-* MCP client 取消任務時，本地 task 也會停止：Ollama request 被中止，執行中的 subprocess 被終止（SIGTERM，grace period 後升級為 SIGKILL），workspace 被清理
-* Server process 收到 SIGINT/SIGTERM 時進行 graceful shutdown：active task 被中止、workspace cleanup 執行、server 關閉前拒絕新 task
-* SIGKILL 或機器當機無法即時執行 cleanup。下次啟動或執行 `doctor` 時，會自動回收有 metadata 且 owner PID 已不存在超過 10 分鐘的 stale managed workspace
-
-**已知限制：** Symlink 被排除在 sandbox inventory 和 diff 之外——worker 無法建立或修改 symlink。Executable-bit-only change 不會被偵測（比較使用內容本身）。這些是刻意的 MVP 範圍決定。
-
-本地模型推論透過設定的 Ollama endpoint 執行。若使用本地 Ollama，worker loop 留在本機；Claude Code、Codex 等 primary agent 仍可能將任務或回傳結果送到它們自己的 provider。
-
----
-
-## What this project is not
-
-Local SLM Agent 不打算變成另一套完整 coding agent。
-
-不做聊天室、不做 IDE、不做 browser、不做 multi-agent 宇宙，也暫時不打算幫你重新設計整間公司的 architecture。
-
-它只專心做一件事：
-
-> 接住已經講清楚的 implementation task，在本地把 patch 和測試結果交回來。
-
-雲端大模型繼續做它擅長的事情。
-
-雜事盡量留給本地模型。
-
-因為 token 很貴。
-
----
-
-## License
+## 授權
 
 MIT
