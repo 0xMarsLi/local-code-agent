@@ -40,7 +40,7 @@ export interface LoopContext {
   /** Effective context window (tokens). Sent to Ollama as num_ctx and used for the budget. */
   contextWindow: number;
   /** Sampling, sent with every request (Ollama otherwise uses the Modelfile or its own defaults). */
-  sampling?: { temperature: number; top_p: number; top_k: number };
+  sampling?: { temperature: number; top_p?: number; top_k?: number };
   /** OS sandbox for run_command; undefined when unavailable or disabled. */
   sandbox?: SandboxOptions;
   /** Set by runWorkerLoop; tools read the per-call output cap from it. */

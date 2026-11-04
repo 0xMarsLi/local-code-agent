@@ -27,7 +27,11 @@ export async function runModelList(): Promise<void> {
     process.stderr.write(
       `  ${isActive ? pc.green("●") : "○"} ${pc.bold(model.id)} — ${model.displayName}${activeMarker}${installedMarker}\n`
     );
-    process.stderr.write(`    Base: ${model.ollamaModel}  |  Recommended: ${model.recommendedMemoryGb} GB\n`);
+    process.stderr.write(
+      `    ${model.vendor}  |  ${model.ollamaModel}  |  ${model.approximateSizeGb} GB  |  ${model.minMemoryGb} GB+ RAM` +
+        (model.sweScore ? `  |  SWE-bench Verified ${model.sweScore}%` : "") + "\n"
+    );
+    if (model.benchmarkNote) process.stderr.write(`    ${pc.gray(model.benchmarkNote)}\n`);
   }
   process.stderr.write("\n");
 }

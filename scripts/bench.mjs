@@ -10,6 +10,7 @@ import { execa } from 'execa';
 import { runDelegate } from '../dist/worker/runner.js';
 import { DEFAULT_CONFIG } from '../dist/config/schema.js';
 import { OllamaClient } from '../dist/ollama/client.js';
+import { MODEL_REGISTRY } from '../dist/profiles/models.js';
 
 const [model, labelArg, repsArg] = process.argv.slice(2);
 const label = labelArg ?? model;
@@ -75,6 +76,9 @@ async function makeRepo(task) {
 
 const config = structuredClone(DEFAULT_CONFIG);
 config.model.ollamaModel = model;
+// Use the registry entry's sampling when the model is known, so each model runs on its own recommended settings.
+const entry = Object.values(MODEL_REGISTRY).find((m) => m.ollamaModel === model);
+if (entry) { config.model.id = entry.id; config.model.temperature = entry.defaultTemperature; }
 config.model.contextWindow = CTX;
 const client = new OllamaClient(config.runtime.baseUrl);
 // Same window for every run: bypass the memory guard so free memory does not change the result.
@@ -96,6 +100,7 @@ for (let rep = 1; rep <= reps; rep++) {
       sec: Math.round((Date.now() - t0) / 1000), iter: r.metrics?.iterations,
       ptok: r.metrics?.localPromptTokens, ctok: r.metrics?.localCompletionTokens,
       changed: r.changedFiles, resultChars: JSON.stringify(r).length,
+      offloaded: r.metrics?.savings?.offloadedTokens, returned: r.metrics?.savings?.returnedTokens, saved: r.metrics?.savings?.savedTokens,
     };
     await rm(root, { recursive: true, force: true });
     console.log(JSON.stringify(row));

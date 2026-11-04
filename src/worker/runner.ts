@@ -328,8 +328,8 @@ async function runDelegateWithWorkspace(
     sandbox,
     sampling: {
       temperature: config.model.temperature,
-      top_p: MODEL_REGISTRY[config.model.id]?.topP ?? 0.95,
-      top_k: MODEL_REGISTRY[config.model.id]?.topK ?? 20,
+      ...(MODEL_REGISTRY[config.model.id]?.topP != null ? { top_p: MODEL_REGISTRY[config.model.id]!.topP } : {}),
+      ...(MODEL_REGISTRY[config.model.id]?.topK != null ? { top_k: MODEL_REGISTRY[config.model.id]!.topK } : {}),
     },
   });
 

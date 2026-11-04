@@ -8,9 +8,12 @@ export interface SupportedModel {
   recommendedMemoryGb: number;
   supportsTools: boolean;
   defaultTemperature: number;
-  /** Sent with every request, so they apply whatever the Modelfile says. */
-  topP: number;
-  topK: number;
+  /** Sent with every request, so they apply whatever the Modelfile says. Omitted = vendor/Ollama default. */
+  topP?: number;
+  topK?: number;
+  vendor: string;
+  /** Where the SWE-bench figure comes from, shown in `model list` and the README. */
+  benchmarkNote?: string;
   recommendedContexts: number[];
   approximateSizeGb: number;
   sweScore?: number;
@@ -22,6 +25,7 @@ export const MODEL_REGISTRY: Record<string, SupportedModel> = {
     displayName: "Ornith 1.5 9B",
     ollamaModel: "ornith-1.5:9b",
     ollamaAlias: "local-slm-agent-ornith-1.5",
+    vendor: "DeepReinforce (Qwen3.5 base)",
     category: "specialized-coding",
     minMemoryGb: 16,
     recommendedMemoryGb: 24,
@@ -40,6 +44,7 @@ export const MODEL_REGISTRY: Record<string, SupportedModel> = {
     displayName: "Ornith 9B",
     ollamaModel: "ornith:9b",
     ollamaAlias: "local-slm-agent-ornith",
+    vendor: "DeepReinforce (Qwen3.5 base)",
     category: "specialized-coding",
     minMemoryGb: 16,
     recommendedMemoryGb: 16,
@@ -58,6 +63,7 @@ export const MODEL_REGISTRY: Record<string, SupportedModel> = {
     displayName: "Ornith 35B",
     ollamaModel: "ornith:35b",
     ollamaAlias: "local-slm-agent-ornith-35b",
+    vendor: "DeepReinforce (Qwen3.5 base)",
     category: "specialized-coding",
     minMemoryGb: 32,
     recommendedMemoryGb: 32,
@@ -70,6 +76,77 @@ export const MODEL_REGISTRY: Record<string, SupportedModel> = {
     recommendedContexts: [32768, 65536],
     approximateSizeGb: 22,
     sweScore: 75.6,
+  },
+  // ── Alternatives: opt-in with `model use <id>`. Not auto-selected unless benchmarked here. ──
+  "gemma4-12b": {
+    id: "gemma4-12b",
+    displayName: "Gemma 4 12B",
+    vendor: "Google DeepMind",
+    ollamaModel: "gemma4:12b",
+    ollamaAlias: "local-slm-agent-gemma4-12b",
+    category: "general-coding",
+    minMemoryGb: 16,
+    recommendedMemoryGb: 24,
+    supportsTools: true,
+    // Google's recommended sampling for every Gemma 4 use case.
+    defaultTemperature: 1.0,
+    topP: 0.95,
+    topK: 64,
+    recommendedContexts: [16384, 32768],
+    approximateSizeGb: 8.0,
+    benchmarkNote: "No SWE-bench Verified score published for 12B; see docs/benchmark.md for the local result.",
+  },
+  "devstral-small-2-24b": {
+    id: "devstral-small-2-24b",
+    displayName: "Devstral Small 2 24B",
+    vendor: "Mistral AI",
+    ollamaModel: "devstral-small-2:24b",
+    ollamaAlias: "local-slm-agent-devstral-small-2",
+    category: "specialized-coding",
+    minMemoryGb: 32,
+    recommendedMemoryGb: 32,
+    supportsTools: true,
+    defaultTemperature: 0.15, // value shipped in Ollama's params for this model
+    recommendedContexts: [32768, 65536],
+    approximateSizeGb: 15,
+    sweScore: 65.8,
+    benchmarkNote: "Score from Mistral. Not benchmarked locally (needs 32 GB).",
+  },
+  "qwen3.6-35b-a3b": {
+    id: "qwen3.6-35b-a3b",
+    displayName: "Qwen3.6 35B-A3B (MoE, 3B active)",
+    vendor: "Alibaba Qwen",
+    ollamaModel: "qwen3.6:35b-a3b",
+    ollamaAlias: "local-slm-agent-qwen3.6-35b",
+    category: "general-coding",
+    minMemoryGb: 32,
+    recommendedMemoryGb: 48,
+    supportsTools: true,
+    // Qwen's recommendation for precise coding in thinking mode.
+    defaultTemperature: 0.6,
+    topP: 0.95,
+    topK: 20,
+    recommendedContexts: [32768, 65536],
+    approximateSizeGb: 24,
+    sweScore: 73.4,
+    benchmarkNote: "Score as reported in the Ornith 1.5 model card. 3B active parameters per token, so fast for its size. Not benchmarked locally.",
+  },
+  "qwen3.8-27b": {
+    id: "qwen3.8-27b",
+    displayName: "Qwen3.8 27B",
+    vendor: "Alibaba Qwen",
+    ollamaModel: "qwen3.8:27b",
+    ollamaAlias: "local-slm-agent-qwen3.8-27b",
+    category: "general-coding",
+    minMemoryGb: 32,
+    recommendedMemoryGb: 32,
+    supportsTools: true,
+    defaultTemperature: 0.6,
+    topP: 0.95,
+    topK: 20,
+    recommendedContexts: [32768, 65536],
+    approximateSizeGb: 18,
+    benchmarkNote: "SWE-bench Pro 61.7% (Qwen); no Verified score published. Not benchmarked locally.",
   },
 };
 
