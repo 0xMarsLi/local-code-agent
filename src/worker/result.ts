@@ -2,6 +2,7 @@ import { type ImplementationResult, type TaskReason, type EscalationReason } fro
 
 const MAX_DIFF_CHARS = 40_000;
 const MAX_COMMAND_SUMMARY = 4_000;
+const MAX_PASSING_SUMMARY = 300;
 const MAX_SUMMARY = 2_000;
 const MAX_REMAINING_ISSUES = 20;
 
@@ -9,11 +10,17 @@ export function compactResult(result: ImplementationResult): ImplementationResul
   const diff = result.diff.slice(0, MAX_DIFF_CHARS);
   const diffTruncated = result.diff.length > MAX_DIFF_CHARS;
 
-  const commandsRun = result.commandsRun.map((cmd) => ({
-    ...cmd,
-    outputSummary: cmd.outputSummary.slice(0, MAX_COMMAND_SUMMARY),
-    truncated: cmd.truncated || cmd.outputSummary.length > MAX_COMMAND_SUMMARY,
-  }));
+  // A passing command only needs its tail (test runners print the totals last); a failing
+  // one keeps up to MAX_COMMAND_SUMMARY so the cloud agent can see what broke.
+  const commandsRun = result.commandsRun.map((cmd) => {
+    const limit = cmd.exitCode === 0 ? MAX_PASSING_SUMMARY : MAX_COMMAND_SUMMARY;
+    const out = cmd.outputSummary;
+    return {
+      ...cmd,
+      outputSummary: out.length <= limit ? out : cmd.exitCode === 0 ? "…" + out.slice(-limit) : out.slice(0, limit),
+      truncated: cmd.truncated || out.length > limit,
+    };
+  });
 
   return {
     ...result,

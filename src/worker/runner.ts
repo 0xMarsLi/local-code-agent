@@ -649,7 +649,10 @@ async function runDelegateWithWorkspace(
             ? "failed"
             : "not_verified"
       ) as "passed" | "failed" | "not_verified",
-      evidence: verificationCommandsRun.find((c) => c.exitCode === 0)?.outputSummary,
+      // Point at the command instead of repeating its output once per criterion.
+      evidence: verificationCommandsRun.find((c) => c.exitCode === 0)
+        ? `${verificationCommandsRun.find((c) => c.exitCode === 0)!.command} exited 0`
+        : undefined,
     };
   });
 

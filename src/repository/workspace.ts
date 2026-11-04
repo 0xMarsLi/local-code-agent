@@ -128,7 +128,7 @@ export async function createTaskWorkspace(opts: {
         return { diff: "", changedFiles: [], truncated: false };
       }
 
-      const rawDiff = result.stdout;
+      const rawDiff = toGitStyleDiff(result.stdout, baselineSnapshotDir, workspaceRoot);
       const truncated = rawDiff.length > MAX_DIFF_CHARS;
       const diff = rawDiff.slice(0, MAX_DIFF_CHARS);
 
@@ -153,6 +153,27 @@ export async function createTaskWorkspace(opts: {
       }
     },
   };
+}
+
+/**
+ * `diff -ruN` headers carry the temp directories and timestamps
+ * (`--- /var/folders/…/baseline/src/a.ts\t2026-11-04 00:04:01`). That is noise the cloud agent
+ * pays tokens for, and `git apply` rejects it. Rewrite to the git form: a/ and b/ paths.
+ */
+export function toGitStyleDiff(raw: string, baselineDir: string, workspaceDir: string): string {
+  const rel = (p: string, root: string) => (p.startsWith(root + "/") ? p.slice(root.length + 1) : p);
+  return raw
+    .split("\n")
+    .map((line) => {
+      const head = line.match(/^diff -ruN .* (\S+) (\S+)$/);
+      if (head) return `diff --git a/${rel(head[1]!, baselineDir)} b/${rel(head[2]!, workspaceDir)}`;
+      const minus = line.match(/^--- (\S+)(\t.*)?$/);
+      if (minus && minus[1]!.startsWith(baselineDir)) return `--- a/${rel(minus[1]!, baselineDir)}`;
+      const plus = line.match(/^\+\+\+ (\S+)(\t.*)?$/);
+      if (plus && plus[1]!.startsWith(workspaceDir)) return `+++ b/${rel(plus[1]!, workspaceDir)}`;
+      return line;
+    })
+    .join("\n");
 }
 
 /** Ignored directories that hold installed dependencies (not project sources). */
