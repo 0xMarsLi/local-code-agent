@@ -21,6 +21,7 @@ The checks were validated before use: original code fails all three, a reference
 | ornith 1.0 9B, temperature 0.2 (previous default) | 8/9 | 3/3 | 3/3 | 2/3 | 103 s | 8 |
 | ornith 1.0 9B, temperature 0.6 (official recommendation) | 8/9 | 3/3 | 3/3 | 2/3 | 58 s | 7 |
 | **ornith 1.5 9B** (new default) | **9/9** | 3/3 | 3/3 | 3/3 | 169 s | 5 |
+| gemma4 12B (Google DeepMind) | 8/9 | 3/3 | 3/3 | 2/3 | 158 s | 8 |
 
 Notes:
 - Before the fixes in this release, the same suite scored **0/9**. The failures were in
@@ -29,4 +30,6 @@ Notes:
   for patches that changed nothing.
 - 1.5 is slower in wall-clock time here partly because the machine was swapping
   (9 GB of swap in use during its runs). It needed the fewest steps.
+- Gemma4 12B: One cart run timed out at 3155s (6 iterations); the other two completed
+  successfully. Performance comparable to Ornith 1.0 9B at this task scale.
 - 9 runs per setting is small. Treat a one-task difference as noise, and 0/9 → 8–9/9 as real.

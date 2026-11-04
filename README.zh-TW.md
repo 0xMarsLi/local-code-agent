@@ -92,7 +92,7 @@ delegate_implementation({
 |---|---|---|---|---|---|
 | `ornith-1.5-9b` | DeepReinforce | 6.6 GB | 16 GB+ | 70.6% | **預設**，本機實測 9/9 |
 | `ornith-9b` | DeepReinforce | 5.6 GB | 16 GB+ | 69.4% | 本機實測 8/9，最小 |
-| `gemma4-12b` | Google DeepMind | 8 GB | 16 GB+ | — | 同級距的另一家選擇 |
+| `gemma4-12b` | Google DeepMind | 8 GB | 16 GB+ | — | 本機實測 8/9，另一家選擇 |
 | `devstral-small-2-24b` | Mistral AI | 15 GB | 32 GB+ | 65.8% | |
 | `qwen3.8-27b` | Alibaba Qwen | 18 GB | 32 GB+ | —（Pro 61.7%） | |
 | `ornith-35b` | DeepReinforce | 22 GB | 32 GB+ | 75.6% | 32 GB 以上的預設 |

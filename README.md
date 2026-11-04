@@ -92,7 +92,7 @@ Keep these for the cloud agent: open-ended debugging ("fix the login flow"), ref
 |---|---|---|---|---|---|
 | `ornith-1.5-9b` | DeepReinforce | 6.6 GB | 16 GB+ | 70.6% | **default**, 9/9 locally |
 | `ornith-9b` | DeepReinforce | 5.6 GB | 16 GB+ | 69.4% | 8/9 locally, smallest |
-| `gemma4-12b` | Google DeepMind | 8 GB | 16 GB+ | — | different vendor at this tier |
+| `gemma4-12b` | Google DeepMind | 8 GB | 16 GB+ | — | 8/9 locally, different vendor |
 | `devstral-small-2-24b` | Mistral AI | 15 GB | 32 GB+ | 65.8% | |
 | `qwen3.8-27b` | Alibaba Qwen | 18 GB | 32 GB+ | — (Pro 61.7%) | |
 | `ornith-35b` | DeepReinforce | 22 GB | 32 GB+ | 75.6% | default at 32 GB+ |
